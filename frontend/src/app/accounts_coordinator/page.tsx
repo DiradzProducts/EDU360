@@ -213,6 +213,8 @@ export default function AccountsCoordinatorPage() {
   const [showResubmitModal, setShowResubmitModal] = useState(false);
   const [isResubmittingPayroll, setIsResubmittingPayroll] = useState(false);
   const [resubmitBatchNotes, setResubmitBatchNotes] = useState('Adjusted biometric attendance LOP and EPF 12% statutory slabs per Principal audit review.');
+  const [slipEdits, setSlipEdits] = useState<Record<number, { lopDays: number; tds: number; allowance: number; status: 'Pending' | 'On Hold' }>>({});
+  const [savingSlipId, setSavingSlipId] = useState<number | null>(null);
 
   // Purchase Order Modals & Controls
   const [showNewPOModal, setShowNewPOModal] = useState(false);
@@ -4019,7 +4021,7 @@ export default function AccountsCoordinatorPage() {
       {/* ── MODAL: RESOLVE & RESUBMIT REVISED PAYROLL BATCH ── */}
       {showResubmitModal && selectedBatchId && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
-          <div className="w-full max-w-lg rounded-3xl bg-white dark:bg-slate-900 p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 animate-in fade-in zoom-in-95">
+          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-3xl bg-white dark:bg-slate-900 p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 animate-in fade-in zoom-in-95">
             <div className="flex items-center justify-between border-b pb-3 border-slate-100 dark:border-slate-800">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400">
@@ -4046,6 +4048,85 @@ export default function AccountsCoordinatorPage() {
                     ? payrollBatches.find(b => b.id === selectedBatchId)?.notes?.split('[Revision Requested').pop()?.replace(/^.*?]:\s*/, '')
                     : 'Please re-verify faculty attendance, LOP deductions, and statutory EPF/TDS withholdings.'}"
                 </p>
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1.5">
+                  Adjust Staff Payslips (LOP Days / TDS / Allowance / Hold)
+                </label>
+                <div className="max-h-52 overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
+                  {payslips.map((sl) => {
+                    const draft = slipEdits[sl.id] || {
+                      lopDays: sl.loss_of_pay_days || 0,
+                      tds: sl.income_tax_tds || 0,
+                      allowance: sl.special_allowance || 0,
+                      status: (sl.disbursement_status === 'On Hold' ? 'On Hold' : 'Pending') as 'Pending' | 'On Hold',
+                    };
+                    return (
+                      <div key={sl.id} className="p-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white dark:bg-slate-900">
+                        <div className="min-w-[140px]">
+                          <div className="font-bold text-slate-900 dark:text-white">{sl.staff_name}</div>
+                          <div className="text-[10px] text-slate-500">Net: ₹{Number(sl.net_salary || 0).toLocaleString('en-IN')}</div>
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <label className="flex items-center gap-1">
+                            <span className="text-slate-500">LOP d:</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={30}
+                              value={draft.lopDays}
+                              onChange={(e) => setSlipEdits(prev => ({ ...prev, [sl.id]: { ...draft, lopDays: Number(e.target.value) || 0 } }))}
+                              className="w-12 rounded-lg border border-slate-300 dark:border-slate-700 px-1.5 py-1 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-mono"
+                            />
+                          </label>
+                          <label className="flex items-center gap-1">
+                            <span className="text-slate-500">TDS:</span>
+                            <input
+                              type="number"
+                              min={0}
+                              value={draft.tds}
+                              onChange={(e) => setSlipEdits(prev => ({ ...prev, [sl.id]: { ...draft, tds: Number(e.target.value) || 0 } }))}
+                              className="w-16 rounded-lg border border-slate-300 dark:border-slate-700 px-1.5 py-1 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-mono"
+                            />
+                          </label>
+                          <select
+                            value={draft.status}
+                            onChange={(e) => setSlipEdits(prev => ({ ...prev, [sl.id]: { ...draft, status: e.target.value as 'Pending' | 'On Hold' } }))}
+                            className="rounded-lg border border-slate-300 dark:border-slate-700 px-1.5 py-1 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-bold"
+                          >
+                            <option value="Pending">Include</option>
+                            <option value="On Hold">On Hold</option>
+                          </select>
+                          <button
+                            type="button"
+                            disabled={savingSlipId === sl.id}
+                            onClick={async () => {
+                              try {
+                                setSavingSlipId(sl.id);
+                                await api.updatePayrollSlip(sl.id, {
+                                  loss_of_pay_days: draft.lopDays,
+                                  income_tax_tds: draft.tds,
+                                  special_allowance: draft.allowance,
+                                  disbursement_status: draft.status,
+                                });
+                                await loadData();
+                                triggerToast(`Updated ${sl.staff_name} payslip & recalculated batch total!`);
+                              } catch (err: any) {
+                                triggerToast(err?.message || 'Failed to update slip.');
+                              } finally {
+                                setSavingSlipId(null);
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {savingSlipId === sl.id ? '...' : 'Apply'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
 
               <div>

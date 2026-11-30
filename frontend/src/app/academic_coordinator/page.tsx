@@ -113,13 +113,14 @@ export default function AcademicCoordinatorPage() {
   const [showDeclarePtmModal, setShowDeclarePtmModal] = useState(false);
   const [newPtmTitle, setNewPtmTitle] = useState('Term-1 Post Mid-Term Parent-Teacher Meeting');
   const [newPtmTerm, setNewPtmTerm] = useState('Term 1');
-  const [newPtmStartDate, setNewPtmStartDate] = useState('2026-10-24');
-  const [newPtmEndDate, setNewPtmEndDate] = useState('2026-10-25');
+  const [newPtmStartDate, setNewPtmStartDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [newPtmEndDate, setNewPtmEndDate] = useState(() => new Date(Date.now() + 86400000).toISOString().split('T')[0]);
   const [newPtmStartTime, setNewPtmStartTime] = useState('09:00 AM');
   const [newPtmEndTime, setNewPtmEndTime] = useState('01:00 PM');
   const [newPtmDuration, setNewPtmDuration] = useState(10);
   const [newPtmTargetClasses, setNewPtmTargetClasses] = useState<string[]>(['Class 8-A', 'Class 8-B', 'Class 9-A', 'Class 9-B']);
   const [declaringPtm, setDeclaringPtm] = useState(false);
+  const [editingPtmEventId, setEditingPtmEventId] = useState<number | null>(null);
 
   const availableClasses = ['Class 8-A', 'Class 8-B', 'Class 9-A', 'Class 9-B', 'Class 10-A', 'Class 10-B', 'Class 11-A', 'Class 12-A'];
 
@@ -137,7 +138,7 @@ export default function AcademicCoordinatorPage() {
   const [orderQpClass, setOrderQpClass] = useState('Class 8');
   const [orderQpTerm, setOrderQpTerm] = useState('Term 1');
   const [orderQpUnits, setOrderQpUnits] = useState('Linear Equations, Quadratic Factoring, Mensuration');
-  const [orderQpDueDate, setOrderQpDueDate] = useState('2026-10-25');
+  const [orderQpDueDate, setOrderQpDueDate] = useState(() => new Date(Date.now() + 5 * 86400000).toISOString().split('T')[0]);
   const [orderQpTeacherName, setOrderQpTeacherName] = useState('Mrs. Ananya Verma');
   const [orderQpTeacherId, setOrderQpTeacherId] = useState(2);
   const [orderQpMarks, setOrderQpMarks] = useState(100);
@@ -436,7 +437,7 @@ export default function AcademicCoordinatorPage() {
     }
     setDeclaringPtm(true);
     try {
-      const res = await api.declarePTMEvent({
+      const payload = {
         title: newPtmTitle.trim(),
         academic_term: newPtmTerm.trim(),
         start_date: newPtmStartDate,
@@ -445,8 +446,16 @@ export default function AcademicCoordinatorPage() {
         end_time: newPtmEndTime,
         slot_duration_mins: newPtmDuration,
         target_classes: newPtmTargetClasses
-      });
-      triggerToast(res.message || `PTM event successfully declared for ${newPtmTargetClasses.length} classes!`);
+      };
+      const res: any = editingPtmEventId
+        ? await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/api/academic/ptm/events/${editingPtmEventId}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${typeof window !== 'undefined' ? (localStorage.getItem('edu360_token') || '') : ''}` },
+            body: JSON.stringify(payload)
+          }).then(r => { if (!r.ok) throw new Error('Failed to update PTM'); return r.json(); })
+        : await api.declarePTMEvent(payload);
+      triggerToast(res?.message || (editingPtmEventId ? 'PTM event rescheduled & synced to Teacher/Parent portals!' : `PTM event successfully declared for ${newPtmTargetClasses.length} classes!`));
+      setEditingPtmEventId(null);
       setShowDeclarePtmModal(false);
       const [updatedGov, updatedTasks] = await Promise.all([
         api.getPTMGovernance(),
@@ -602,8 +611,8 @@ export default function AcademicCoordinatorPage() {
     <div className="flex h-[calc(100vh-4rem)] overflow-hidden bg-slate-50 dark:bg-slate-950">
       {/* Toast */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 rounded-2xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 px-4 py-3 text-xs font-bold shadow-2xl flex items-center gap-2 animate-in fade-in slide-in-from-bottom-3">
-          <Sparkles className="h-4 w-4 text-indigo-400 dark:text-indigo-600" />
+        <div className="fixed bottom-6 right-6 z-50 rounded-2xl bg-slate-900 text-white border border-slate-700 dark:bg-slate-800 dark:text-white dark:border-slate-600 px-4 py-3 text-xs font-bold shadow-2xl flex items-center gap-2 animate-in fade-in slide-in-from-bottom-3">
+          <Sparkles className="h-4 w-4 text-indigo-400" />
           <span>{toastMessage}</span>
         </div>
       )}
@@ -1216,7 +1225,36 @@ export default function AcademicCoordinatorPage() {
 
                     <div className="flex flex-wrap items-center gap-2">
                       <button
-                        onClick={() => setShowDeclarePtmModal(true)}
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const evs = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/api/academic/ptm/events`, {
+                              headers: { Authorization: `Bearer ${typeof window !== 'undefined' ? (localStorage.getItem('edu360_token') || '') : ''}` }
+                            }).then(r => r.ok ? r.json() : []);
+                            const latest = Array.isArray(evs) && evs.length > 0 ? evs[0] : null;
+                            if (latest) {
+                              setEditingPtmEventId(latest.id);
+                              setNewPtmTitle(latest.title || newPtmTitle);
+                              setNewPtmTerm(latest.academic_term || newPtmTerm);
+                              setNewPtmStartDate(latest.start_date || newPtmStartDate);
+                              setNewPtmEndDate(latest.end_date || newPtmEndDate);
+                              setNewPtmStartTime(latest.start_time || newPtmStartTime);
+                              setNewPtmEndTime(latest.end_time || newPtmEndTime);
+                              setNewPtmDuration(latest.slot_duration_mins || newPtmDuration);
+                            }
+                          } catch {}
+                          setShowDeclarePtmModal(true);
+                        }}
+                        className="flex items-center gap-1.5 rounded-xl border border-purple-200 dark:border-purple-800 bg-purple-50 dark:bg-purple-950/40 hover:bg-purple-100 text-purple-700 dark:text-purple-300 px-3 py-2 text-xs font-bold transition-all cursor-pointer shrink-0"
+                      >
+                        <Clock className="h-3.5 w-3.5" />
+                        <span>Edit / Reschedule</span>
+                      </button>
+                      <button
+                        onClick={() => {
+                          setEditingPtmEventId(null);
+                          setShowDeclarePtmModal(true);
+                        }}
                         className="flex items-center gap-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white px-3.5 py-2 text-xs font-bold transition-all shadow-xs cursor-pointer shrink-0"
                       >
                         <Plus className="h-3.5 w-3.5" />
@@ -1498,6 +1536,19 @@ export default function AcademicCoordinatorPage() {
                               <span>Assignee: <b className="text-slate-800 dark:text-slate-200">{task.assigned_to}</b></span>
                               <span>•</span>
                               <span>Due: {task.due_date}</span>
+                              {(() => {
+                                if (task.status === 'Completed' || !task.due_date) return null;
+                                const m = String(task.due_date).match(/^\d{4}-\d{2}-\d{2}/);
+                                const todayStr = new Date().toISOString().split('T')[0];
+                                if (m && m[0] < todayStr) {
+                                  return (
+                                    <span className="bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300 border border-rose-200 dark:border-rose-800 px-1.5 py-0.5 rounded font-black text-[9px] uppercase">
+                                      Overdue / Expired
+                                    </span>
+                                  );
+                                }
+                                return null;
+                              })()}
                               <span>•</span>
                               <span className="font-semibold text-indigo-600 dark:text-indigo-400">SLA: {formatSlaDisplay(task.sla_hours)}</span>
                               {task.is_escalated && (

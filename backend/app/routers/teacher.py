@@ -2,6 +2,7 @@ import datetime
 import json
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, or_
@@ -34,7 +35,7 @@ router = APIRouter(prefix="/api/teacher", tags=["teacher"], dependencies=[Depend
 # --- 1. Live Class & 10-Minute Auto-Attendance Rule ---
 @router.get("/live-classes", response_model=list[LiveClassResponse])
 async def get_teacher_classes(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(LiveClass).order_by(LiveClass.id.asc()))
+    result = await db.execute(select(LiveClass).order_by(LiveClass.id.desc()))
     return result.scalars().all()
 
 _TEACHER_ONLY_DEPS = [Depends(require_role(["teacher", "admin", "principal", "super_admin", "academic_coordinator"]))]
@@ -53,7 +54,7 @@ async def start_live_class(class_id: int, db: AsyncSession = Depends(get_db)):
 
 @router.get("/live-classes/{class_id}/attendance", response_model=list[AttendanceRecordResponse])
 async def get_class_attendance(class_id: int, db: AsyncSession = Depends(get_db)):
-    # Bug 5 fix: exclude Withdrawn students from attendance
+    # Bug 5 fix: exclude Withdrawn students and deduplicate by student_id (latest record wins)
     result = await db.execute(
         select(AttendanceRecord)
         .where(AttendanceRecord.class_id == class_id)
@@ -62,16 +63,127 @@ async def get_class_attendance(class_id: int, db: AsyncSession = Depends(get_db)
                 select(Student.id).where(Student.status == "Withdrawn")
             )
         )
+        .order_by(AttendanceRecord.id.desc())
     )
-    return result.scalars().all()
+    seen_students: set[int] = set()
+    deduped: list[AttendanceRecord] = []
+    for rec in result.scalars().all():
+        if rec.student_id not in seen_students:
+            seen_students.add(rec.student_id)
+            deduped.append(rec)
+    return list(reversed(deduped))
+
+
+async def _sync_live_record_to_sis(
+    db: AsyncSession,
+    rec: AttendanceRecord,
+    subject_code: str = "MATH-801",
+    class_name: str = "Class 8",
+    section: str = "B",
+    period_no: int = 1,
+    time_slot: str = "08:30 AM - 09:15 AM",
+):
+    sub_code = (subject_code or "MATH-801").strip()
+    sess_date = datetime.date.today().isoformat()
+    subj_res = await db.execute(select(AcademicSubject).where(AcademicSubject.code == sub_code))
+    if not subj_res.scalars().first():
+        db.add(AcademicSubject(
+            code=sub_code,
+            name=sub_code,
+            faculty_name="Mrs. Ananya Verma",
+            period_slot=time_slot,
+            class_name=class_name,
+            section=section,
+        ))
+        await db.flush()
+
+    sess_res = await db.execute(
+        select(SubjectAttendanceSession).where(
+            SubjectAttendanceSession.subject_code == sub_code,
+            SubjectAttendanceSession.class_name == class_name,
+            SubjectAttendanceSession.section == section,
+            SubjectAttendanceSession.session_date == sess_date,
+            SubjectAttendanceSession.period_no == period_no,
+        )
+    )
+    sess = sess_res.scalars().first()
+    if not sess:
+        sess = SubjectAttendanceSession(
+            subject_code=sub_code,
+            class_name=class_name,
+            section=section,
+            period_no=period_no,
+            session_date=sess_date,
+            time_slot=time_slot,
+            faculty_name="Mrs. Ananya Verma",
+            status="COMPLETED",
+            topic_covered=f"Live Class Session ({sub_code})",
+        )
+        db.add(sess)
+        await db.flush()
+
+    raw_status = (rec.status or "").strip()
+    if raw_status in ("Leave", "Excused Leave", "Excused"):
+        final_status, rule, action = "Excused", "PARENT_EXCUSED", "Parent/Medical Leave Excused"
+    elif raw_status == "Critical":
+        final_status, rule, action = "Critical", "CRITICAL_TOO_LATE", f"Teacher Allowed Too Late (+{rec.minutes_late:.1f}m)"
+    elif raw_status == "Late":
+        final_status, rule, action = "Late", "LATE_10_15M", f"Flagged Late (+{rec.minutes_late:.1f}m)"
+    elif raw_status == "Present":
+        final_status, rule, action = "Present", "ON_TIME", "Present on Time"
+    else:
+        final_status, rule, action = "Absent", "LOCKED_GT_20M", "Marked Absent"
+
+    entry_res = await db.execute(
+        select(SubjectAttendanceEntry).where(
+            SubjectAttendanceEntry.session_id == sess.id,
+            SubjectAttendanceEntry.student_id == rec.student_id,
+        )
+    )
+    entry = entry_res.scalars().first()
+    if entry:
+        entry.status = final_status
+        entry.elapsed_minutes = float(rec.minutes_late or 0.0)
+        entry.rule_stipulation = rule
+        entry.action_taken = action
+        entry.time_joined = rec.join_timestamp or entry.time_joined
+    else:
+        db.add(SubjectAttendanceEntry(
+            session_id=sess.id,
+            student_id=rec.student_id,
+            subject_code=sub_code,
+            date=sess_date,
+            time_joined=rec.join_timestamp or ("—" if final_status == "Absent" else "On Time"),
+            elapsed_minutes=float(rec.minutes_late or 0.0),
+            status=final_status,
+            rule_stipulation=rule,
+            note=f"Live Class Period {period_no} ({sub_code}) synced to SIS.",
+            action_taken=action,
+        ))
+    await db.flush()
+
+    all_e_res = await db.execute(
+        select(SubjectAttendanceEntry).where(SubjectAttendanceEntry.student_id == rec.student_id)
+    )
+    all_e = all_e_res.scalars().all()
+    if all_e:
+        valid_present = sum(1 for e in all_e if e.status in ["Present", "Excused", "Late", "Critical"])
+        calc_pct = round((valid_present / len(all_e)) * 100.0, 1)
+        st_u_res = await db.execute(select(Student).where(Student.id == rec.student_id))
+        st_u = st_u_res.scalars().first()
+        if st_u:
+            st_u.attendance_pct = calc_pct
+
 
 @router.post("/live-classes/{class_id}/simulate-join", dependencies=_TEACHER_ONLY_DEPS)
 async def simulate_student_join(class_id: int, req: AttendanceJoinSimulate, db: AsyncSession = Depends(get_db)):
     result = await db.execute(
-        select(AttendanceRecord).where(
+        select(AttendanceRecord)
+        .where(
             AttendanceRecord.class_id == class_id,
             AttendanceRecord.student_id == req.student_id
         )
+        .order_by(AttendanceRecord.id.desc())
     )
     record = result.scalars().first()
     s_res = await db.execute(select(Student).where(Student.id == req.student_id))
@@ -97,12 +209,23 @@ async def simulate_student_join(class_id: int, req: AttendanceJoinSimulate, db: 
     record.status = status
     record.join_timestamp = f"+{req.minutes_elapsed:.1f}m ({datetime.datetime.utcnow().strftime('%H:%M:%S')})"
     record.teacher_override = False
-    
+    await db.flush()
+
+    if status != "Pending Gatekeeper":
+        await _sync_live_record_to_sis(
+            db,
+            record,
+            subject_code=req.subject_code or "MATH-801",
+            class_name=req.class_name or (st.class_name if st else "Class 8"),
+            section=req.section or (st.section if st else "B"),
+            period_no=req.period_no or 1,
+        )
+
     await db.commit()
     await db.refresh(record)
 
-    # 🔔 Dispatch In-App Notification if student is late or absent
-    if status in ["Late", "Absent"]:
+    # 🔔 Dispatch In-App Notification for Late / Gatekeeper / Absent
+    if status in ["Late", "Pending Gatekeeper"]:
         try:
             await create_system_notification(
                 db=db,
@@ -111,14 +234,32 @@ async def simulate_student_join(class_id: int, req: AttendanceJoinSimulate, db: 
                 sender_name="Live Attendance Engine",
                 sender_role="system",
                 title=f"Live Class {status}: {record.student_name}",
-                message=f"{record.student_name} joined +{req.minutes_elapsed:.1f}m into session ({rationale}). 1-click teacher review pending.",
+                message=f"{record.student_name} joined +{req.minutes_elapsed:.1f}m into session ({rationale}).",
                 notification_type="LATE_JOIN_APPROVAL",
-                priority="URGENT" if status == "Late" else "NORMAL",
+                priority="URGENT" if status == "Pending Gatekeeper" else "NORMAL",
                 action_url=f"/teacher/live-class/{class_id}?tab=attendance",
                 metadata_dict={"student_id": req.student_id, "minutes_late": req.minutes_elapsed, "status": status}
             )
         except Exception as e:
             print(f"Failed to dispatch attendance notification: {e}")
+    elif status == "Absent":
+        try:
+            target_parent_uid = st.parent_user_id if st and st.parent_user_id else None
+            await create_system_notification(
+                db=db,
+                recipient_user_id=target_parent_uid,
+                recipient_role="parent",
+                sender_name="Live Attendance Engine",
+                sender_role="system",
+                title=f"Student Absence Notice: Live Class #{class_id}",
+                message=f"{record.student_name} exceeded the 20-minute entry cutoff (+{req.minutes_elapsed:.1f}m) and was marked ABSENT.",
+                notification_type="STUDENT_ABSENT",
+                priority="CRITICAL",
+                action_url="/parent?tab=leave",
+                metadata_dict={"student_id": req.student_id, "minutes_late": req.minutes_elapsed, "status": "Absent"}
+            )
+        except Exception as e:
+            print(f"Failed to dispatch parent absence notification: {e}")
 
     return {
         "success": True,
@@ -150,6 +291,9 @@ async def override_attendance_record(class_id: int, record_id: int, req: Attenda
     # Automated Absence Notice to Parent on Morning / Roll Call Absence
     if req.status == "Absent":
         try:
+            st_res = await db.execute(select(Student).where(Student.id == record.student_id))
+            st_row = st_res.scalars().first()
+            target_parent_uid = st_row.parent_user_id if st_row and st_row.parent_user_id else None
             await create_system_notification(
                 db=db,
                 sender_name="Mrs. Ananya Verma",
@@ -158,6 +302,7 @@ async def override_attendance_record(class_id: int, record_id: int, req: Attenda
                 message=f"Student {record.student_name} was marked ABSENT during morning homeroom attendance by Class Teacher. Please check in with school or submit an excused leave request.",
                 notification_type="STUDENT_ABSENT",
                 priority="CRITICAL",
+                recipient_user_id=target_parent_uid,
                 recipient_role="parent",
                 action_url="/parent?tab=leave",
                 metadata_dict={"student_id": record.student_id, "status": "Absent", "class_id": class_id}
@@ -165,9 +310,190 @@ async def override_attendance_record(class_id: int, record_id: int, req: Attenda
         except Exception as notif_err:
             print(f"Warning: could not dispatch morning absence alert to parent: {notif_err}")
 
+    await _sync_live_record_to_sis(
+        db,
+        record,
+        subject_code=req.subject_code or "MATH-801",
+        class_name=req.class_name or "Class 8",
+        section=req.section or "B",
+        period_no=req.period_no or 1,
+    )
+
     await db.commit()
     await db.refresh(record)
     return record
+
+
+class AutoLockAttendanceRequest(BaseModel):
+    subject_code: str = "MATH-801"
+    class_name: str = "Class 8"
+    section: str = "B"
+    period_no: int = 1
+    session_date: Optional[str] = None
+    time_slot: str = "08:30 AM - 09:15 AM"
+    topic_covered: Optional[str] = "Live Class Auto-Locked Register (T0 + 20m)"
+
+
+@router.post("/live-classes/{class_id}/auto-lock", dependencies=_TEACHER_ONLY_DEPS)
+async def auto_lock_live_class_attendance(
+    class_id: int,
+    req: Optional[AutoLockAttendanceRequest] = None,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Auto-locks Live Class attendance at T0 + 20m and syncs directly into SIS SubjectAttendanceSession/Entry
+    so Teachers do not need to run a separate manual roll call.
+    """
+    cfg = req or AutoLockAttendanceRequest()
+    sub_code = (cfg.subject_code or "MATH-801").strip()
+    sess_date = cfg.session_date or datetime.date.today().isoformat()
+
+    # Ensure AcademicSubject exists
+    subj_res = await db.execute(select(AcademicSubject).where(AcademicSubject.code == sub_code))
+    if not subj_res.scalars().first():
+        db.add(AcademicSubject(
+            code=sub_code,
+            name=sub_code,
+            faculty_name="Mrs. Ananya Verma",
+            period_slot=cfg.time_slot,
+            class_name=cfg.class_name,
+            section=cfg.section,
+        ))
+        await db.flush()
+
+    # Fetch active attendance records for this live class (exclude Withdrawn)
+    rec_res = await db.execute(
+        select(AttendanceRecord)
+        .where(AttendanceRecord.class_id == class_id)
+        .where(~AttendanceRecord.student_id.in_(select(Student.id).where(Student.status == "Withdrawn")))
+    )
+    records = rec_res.scalars().all()
+
+    # Idempotent session lookup for (subject_code, class_name, section, session_date, period_no)
+    existing_sess_res = await db.execute(
+        select(SubjectAttendanceSession).where(
+            SubjectAttendanceSession.subject_code == sub_code,
+            SubjectAttendanceSession.class_name == cfg.class_name,
+            SubjectAttendanceSession.section == cfg.section,
+            SubjectAttendanceSession.session_date == sess_date,
+            SubjectAttendanceSession.period_no == cfg.period_no,
+        )
+    )
+    sess = existing_sess_res.scalars().first()
+    if not sess:
+        sess = SubjectAttendanceSession(
+            subject_code=sub_code,
+            class_name=cfg.class_name,
+            section=cfg.section,
+            period_no=cfg.period_no,
+            session_date=sess_date,
+            time_slot=cfg.time_slot,
+            faculty_name="Mrs. Ananya Verma",
+            status="COMPLETED",
+            topic_covered=cfg.topic_covered,
+        )
+        db.add(sess)
+        await db.flush()
+
+    locked_absent_count = 0
+    synced_count = 0
+
+    for rec in records:
+        raw_status = (rec.status or "").strip()
+        if raw_status in ("Leave", "Excused Leave", "Excused"):
+            final_status = "Excused"
+            rule = "PARENT_EXCUSED"
+            action = "Parent/Medical Leave Excused"
+        elif raw_status == "Critical":
+            final_status = "Critical"
+            rule = "CRITICAL_TOO_LATE"
+            action = f"Teacher Allowed Too Late (+{rec.minutes_late:.1f}m)"
+        elif raw_status == "Late":
+            final_status = "Late"
+            rule = "LATE_10_15M"
+            action = f"Flagged Late (+{rec.minutes_late:.1f}m)"
+        elif raw_status == "Present":
+            final_status = "Present"
+            rule = "ON_TIME"
+            action = "Present on Time"
+        else:
+            # Pending Gatekeeper / Waiting / Absent at T0+20m -> Auto-mark Absent
+            final_status = "Absent"
+            rule = "LOCKED_GT_20M"
+            action = "Auto-Locked Absent at 20m Cutoff"
+            rec.status = "Absent"
+            locked_absent_count += 1
+
+        # Upsert SubjectAttendanceEntry for this session + student
+        entry_res = await db.execute(
+            select(SubjectAttendanceEntry).where(
+                SubjectAttendanceEntry.session_id == sess.id,
+                SubjectAttendanceEntry.student_id == rec.student_id,
+            )
+        )
+        entry = entry_res.scalars().first()
+        if entry:
+            entry.status = final_status
+            entry.elapsed_minutes = float(rec.minutes_late or 0.0)
+            entry.rule_stipulation = rule
+            entry.action_taken = action
+        else:
+            db.add(SubjectAttendanceEntry(
+                session_id=sess.id,
+                student_id=rec.student_id,
+                subject_code=sub_code,
+                date=sess_date,
+                time_joined=rec.join_timestamp or ("—" if final_status == "Absent" else "On Time"),
+                elapsed_minutes=float(rec.minutes_late or 0.0),
+                status=final_status,
+                rule_stipulation=rule,
+                note=f"Auto-locked Period {cfg.period_no} ({sub_code}) at T0+20m.",
+                action_taken=action,
+            ))
+        synced_count += 1
+
+        if final_status == "Absent":
+            try:
+                st_res = await db.execute(select(Student).where(Student.id == rec.student_id))
+                st_obj = st_res.scalars().first()
+                await create_system_notification(
+                    db=db,
+                    recipient_user_id=st_obj.parent_user_id if st_obj and st_obj.parent_user_id else None,
+                    recipient_role="parent",
+                    sender_name="Live Attendance Engine",
+                    sender_role="system",
+                    title=f"Student Absence Notice: {sub_code} (Period {cfg.period_no})",
+                    message=f"{rec.student_name} was auto-marked ABSENT after the 20-minute entry cutoff for {sub_code}.",
+                    notification_type="STUDENT_ABSENT",
+                    priority="CRITICAL",
+                    action_url="/parent?tab=leave",
+                    metadata_dict={"student_id": rec.student_id, "subject_code": sub_code, "period_no": cfg.period_no, "date": sess_date},
+                )
+            except Exception as notif_err:
+                print(f"Warning: auto-lock parent alert failed: {notif_err}")
+
+    # Recalculate attendance_pct for all affected students
+    for rec in records:
+        all_e_res = await db.execute(
+            select(SubjectAttendanceEntry).where(SubjectAttendanceEntry.student_id == rec.student_id)
+        )
+        all_e = all_e_res.scalars().all()
+        if all_e:
+            valid_present = sum(1 for e in all_e if e.status in ["Present", "Excused", "Late", "Critical"])
+            calc_pct = round((valid_present / len(all_e)) * 100.0, 1)
+            st_u_res = await db.execute(select(Student).where(Student.id == rec.student_id))
+            st_u = st_u_res.scalars().first()
+            if st_u:
+                st_u.attendance_pct = calc_pct
+
+    await db.commit()
+    return {
+        "success": True,
+        "session_id": sess.id,
+        "synced_count": synced_count,
+        "locked_absent_count": locked_absent_count,
+        "message": f"Session auto-locked & synced {synced_count} student records to SIS ({sub_code}).",
+    }
 
 # --- 2. Inline Homework Grading Canvas ---
 @router.get("/homework", response_model=list[HomeworkResponse])
@@ -203,20 +529,46 @@ async def create_teacher_homework(req: HomeworkCreate, db: AsyncSession = Depend
 
     try:
         from app.routers.notifications import create_system_notification
-        # 1. Notify Student Cohort
-        await create_system_notification(
-            db=db,
-            recipient_user_id=None,
-            recipient_role="student",
-            sender_name=req.teacher_name or "Subject Teacher",
-            sender_role="teacher",
-            title=f"New Homework Assigned: {req.subject}",
-            message=f"{req.title} for {req.class_name} is due on {req.due_date} ({req.due_time or '17:00'}). Max scale: {req.max_marks} marks.",
-            notification_type="HOMEWORK_ASSIGNED",
-            priority="NORMAL",
-            action_url="/student",
-            metadata_dict={"homework_id": new_hw.id, "subject": req.subject, "class_name": req.class_name}
-        )
+        from app.services.backlog_engine import is_homework_for_student
+
+        # 1. Notify only Students in the matching class/section
+        all_students_res = await db.execute(select(Student))
+        all_students = all_students_res.scalars().all()
+        matching_user_ids = [
+            st.user_id
+            for st in all_students
+            if st.user_id and is_homework_for_student(req.class_name, st.class_name, st.section)
+        ]
+
+        if matching_user_ids:
+            for uid in set(matching_user_ids):
+                await create_system_notification(
+                    db=db,
+                    recipient_user_id=uid,
+                    recipient_role="student",
+                    sender_name=req.teacher_name or "Subject Teacher",
+                    sender_role="teacher",
+                    title=f"New Homework Assigned: {req.subject}",
+                    message=f"{req.title} for {req.class_name} is due on {req.due_date} ({req.due_time or '17:00'}). Max scale: {req.max_marks} marks.",
+                    notification_type="HOMEWORK_ASSIGNED",
+                    priority="NORMAL",
+                    action_url="/student?tab=homework",
+                    metadata_dict={"homework_id": new_hw.id, "subject": req.subject, "class_name": req.class_name}
+                )
+        elif not all_students:
+            await create_system_notification(
+                db=db,
+                recipient_user_id=None,
+                recipient_role="student",
+                sender_name=req.teacher_name or "Subject Teacher",
+                sender_role="teacher",
+                title=f"New Homework Assigned: {req.subject}",
+                message=f"{req.title} for {req.class_name} is due on {req.due_date} ({req.due_time or '17:00'}). Max scale: {req.max_marks} marks.",
+                notification_type="HOMEWORK_ASSIGNED",
+                priority="NORMAL",
+                action_url="/student?tab=homework",
+                metadata_dict={"homework_id": new_hw.id, "subject": req.subject, "class_name": req.class_name}
+            )
         # 2. Notify Parents
         await create_system_notification(
             db=db,
@@ -240,6 +592,97 @@ async def create_teacher_homework(req: HomeworkCreate, db: AsyncSession = Depend
 async def get_homework_submissions(homework_id: int, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(HomeworkSubmission).where(HomeworkSubmission.homework_id == homework_id))
     return result.scalars().all()
+
+@router.get("/homework-submissions", dependencies=_TEACHER_ONLY_DEPS)
+async def list_all_teacher_homework_submissions(limit: int = 50, db: AsyncSession = Depends(get_db)):
+    """Return real student homework submissions joined with Homework and Student metadata."""
+    stmt = (
+        select(HomeworkSubmission, Homework, Student)
+        .outerjoin(Homework, HomeworkSubmission.homework_id == Homework.id)
+        .outerjoin(Student, HomeworkSubmission.student_id == Student.id)
+        .order_by(HomeworkSubmission.id.desc())
+        .limit(limit)
+    )
+    rows = (await db.execute(stmt)).all()
+    items = []
+    for sub, hw, st in rows:
+        items.append({
+            "id": sub.id,
+            "homework_id": sub.homework_id,
+            "homework_title": hw.title if hw else f"Homework #{sub.homework_id}",
+            "subject": hw.subject if hw else "Mathematics",
+            "class_name": hw.class_name if hw else (f"{st.class_name}-{st.section}" if st else "Class 8-B"),
+            "max_marks": hw.max_marks if hw and hw.max_marks else 20,
+            "student_id": sub.student_id,
+            "student_name": sub.student_name or (st.name if st else f"Student #{sub.student_id}"),
+            "roll_no": st.roll_no if st else str(sub.student_id).zfill(2),
+            "admission_no": st.admission_no if st else f"ADM-2026-{sub.student_id:04d}",
+            "original_file_url": sub.original_file_url or "",
+            "annotated_file_url": sub.annotated_file_url or "",
+            "annotations_json": sub.annotations_json or "",
+            "marks_obtained": sub.marks_obtained,
+            "teacher_remarks": sub.teacher_remarks or "",
+            "status": sub.status or "submitted",
+            "submitted_at": sub.submitted_at.isoformat() if sub.submitted_at else None,
+        })
+    return items
+
+def _resolve_safe_upload_path(file_url: str) -> str:
+    import os
+    clean_rel = (file_url or "").split("?")[0].strip().lstrip("/")
+    if clean_rel.startswith("uploads/"):
+        clean_rel = clean_rel[len("uploads/"):]
+    upload_dir = os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "uploads"))
+    target_path = os.path.abspath(os.path.join(upload_dir, os.path.basename(clean_rel)))
+    if not target_path.startswith(upload_dir) or not os.path.isfile(target_path):
+        raise HTTPException(status_code=404, detail="Uploaded homework file not found on disk")
+    return target_path
+
+@router.get("/homework-file-pages")
+async def get_homework_file_pages(file_url: str = Query(...)):
+    """Return page count and base64 PNG data URLs for all pages of an uploaded PDF (or direct URL for images)."""
+    import os, base64
+    target_path = _resolve_safe_upload_path(file_url)
+    ext = os.path.splitext(target_path)[1].lower()
+    if ext == ".pdf":
+        import fitz
+        doc = fitz.open(target_path)
+        pages = []
+        try:
+            for page in doc:
+                pix = page.get_pixmap(dpi=130, alpha=False)
+                b64 = base64.b64encode(pix.tobytes("png")).decode("ascii")
+                pages.append(f"data:image/png;base64,{b64}")
+        finally:
+            doc.close()
+        return {
+            "exists": True,
+            "is_pdf": True,
+            "page_count": len(pages),
+            "pages": pages,
+        }
+    return {
+        "exists": True,
+        "is_pdf": False,
+        "page_count": 1,
+        "pages": [file_url],
+    }
+
+@router.get("/homework-file-page")
+async def render_homework_file_page(file_url: str = Query(...), page: int = Query(0, ge=0)):
+    """Render a single PDF page as PNG for SpeedGrader full-page annotation."""
+    import os, fitz
+    target_path = _resolve_safe_upload_path(file_url)
+    if os.path.splitext(target_path)[1].lower() != ".pdf":
+        raise HTTPException(status_code=400, detail="Not a PDF file")
+    doc = fitz.open(target_path)
+    if page >= len(doc):
+        doc.close()
+        raise HTTPException(status_code=404, detail="Page index out of range")
+    pix = doc[page].get_pixmap(dpi=150, alpha=False)
+    png_bytes = pix.tobytes("png")
+    doc.close()
+    return Response(content=png_bytes, media_type="image/png")
 
 @router.get("/submissions/{submission_id}", response_model=HomeworkSubmissionResponse)
 async def get_single_submission(submission_id: int, db: AsyncSession = Depends(get_db)):
@@ -360,11 +803,22 @@ async def review_leave_request(request_id: int, req: LeaveRequestReview, db: Asy
             )
             db.add(att_rec)
 
-        # Synchronize Period-Wise SubjectAttendanceEntry for today / dates
+        # Synchronize Period-Wise SubjectAttendanceEntry across approved leave date range
+        target_dates = {today_iso}
+        try:
+            if lr.from_date:
+                d_start = datetime.date.fromisoformat(str(lr.from_date).strip()[:10])
+                d_end = datetime.date.fromisoformat(str(lr.to_date or lr.from_date).strip()[:10])
+                cur_d = d_start
+                while cur_d <= d_end and len(target_dates) < 31:
+                    target_dates.add(cur_d.isoformat())
+                    cur_d += datetime.timedelta(days=1)
+        except Exception:
+            pass
         sub_entries_res = await db.execute(
             select(SubjectAttendanceEntry).where(
                 SubjectAttendanceEntry.student_id == lr.student_id,
-                SubjectAttendanceEntry.date == today_iso
+                SubjectAttendanceEntry.date.in_(list(target_dates))
             )
         )
         for sub_entry in sub_entries_res.scalars().all():
@@ -376,6 +830,9 @@ async def review_leave_request(request_id: int, req: LeaveRequestReview, db: Asy
 
         # 2. Dispatch persistent notification to Parent
         try:
+            st_res = await db.execute(select(Student).where(Student.id == lr.student_id))
+            st_row = st_res.scalars().first()
+            target_parent_uid = st_row.parent_user_id if st_row and st_row.parent_user_id else None
             await create_system_notification(
                 db=db,
                 sender_name="Mrs. Ananya Verma",
@@ -384,6 +841,7 @@ async def review_leave_request(request_id: int, req: LeaveRequestReview, db: Asy
                 message=f"Class Teacher Mrs. Ananya Verma approved the leave application for {lr.student_name} ({lr.from_date} to {lr.to_date}). Attendance adjusted to 'Excused Leave' in school records.",
                 notification_type="LEAVE_APPROVAL",
                 priority="NORMAL",
+                recipient_user_id=target_parent_uid,
                 recipient_role="PARENT",
                 action_url="/parent?nav=leave",
                 metadata_dict={"student_id": lr.student_id, "status": "Approved", "leave_id": lr.id}
@@ -731,14 +1189,21 @@ async def teacher_check_out(req: dict = None, db: AsyncSession = Depends(get_db)
     return {"success": True, "message": f"Checked out successfully at {now_time}", "data": _teacher_attendance_today}
 
 @router.get("/my-permissions")
-async def get_my_permissions(db: AsyncSession = Depends(get_db)):
+async def get_my_permissions(db: AsyncSession = Depends(get_db), identity: dict = Depends(resolve_caller_identity)):
     """
     Query all staff permissions for the logged-in teacher from PostgreSQL staff_permissions table.
     """
     try:
+        caller_id = int(identity.get("user_id", 0) or 0)
+        caller_name = (identity.get("name") or "").strip()
+        conds = [StaffPermission.staff_id == 2, StaffPermission.staff_name.ilike("%Verma%")]
+        if caller_id:
+            conds.append(StaffPermission.staff_id == caller_id)
+        if caller_name:
+            conds.append(StaffPermission.staff_name.ilike(f"%{caller_name}%"))
         res = await db.execute(
             select(StaffPermission)
-            .where(or_(StaffPermission.staff_id == 2, StaffPermission.staff_name.ilike("%Verma%")))
+            .where(or_(*conds))
             .order_by(StaffPermission.id.desc())
         )
         perms = res.scalars().all()
@@ -818,19 +1283,32 @@ async def apply_teacher_permission(req: dict, db: AsyncSession = Depends(get_db)
     except Exception:
         pass
 
-    # Dispatch notification to Admin / Principal
+    # Dispatch notification to Admin / Principal and Academic Coordinator
     try:
         await create_system_notification(
             db=db,
-            recipient_user_id=1,
+            recipient_user_id=None,
             recipient_role="admin",
             sender_name=teacher_name,
             sender_role="teacher",
             title=f"Staff Leave Request: {leave_cat}",
-            message=f"{teacher_name} requested {leave_cat} ({tot_days} day(s)) on {from_date}. Reason: {reason}. Review pending.",
+            message=f"{teacher_name} requested {leave_cat} ({tot_days} day(s)) for {from_date}{f' to {to_date}' if to_date and to_date != from_date else ''}. Reason: {reason}. Review pending.",
             notification_type="STAFF_PERMISSION_REQUEST",
             priority="HIGH",
             action_url="/admin?tab=staff_leaves",
+            metadata_dict={"permission_id": perm_record.id, "leave_category": leave_cat}
+        )
+        await create_system_notification(
+            db=db,
+            recipient_user_id=None,
+            recipient_role="academic_coordinator",
+            sender_name=teacher_name,
+            sender_role="teacher",
+            title=f"Faculty Leave Request: {teacher_name}",
+            message=f"{teacher_name} applied for {leave_cat} ({tot_days} day(s), {from_date}{f' to {to_date}' if to_date and to_date != from_date else ''}). Pending Principal approval.",
+            notification_type="STAFF_PERMISSION_REQUEST",
+            priority="NORMAL",
+            action_url="/academic_coordinator?tab=substitutions",
             metadata_dict={"permission_id": perm_record.id, "leave_category": leave_cat}
         )
         await db.commit()
@@ -1484,7 +1962,7 @@ async def create_parent_teacher_note(req: ParentTeacherNoteCreate, db: AsyncSess
 _ptm_event_config = {
     "id": "ptm-conf-2026-term1",
     "title": "Post-Midterm Parent-Teacher Conference (AY 2026–27)",
-    "event_date": "Saturday, 24 Oct 2026",
+    "event_date": (datetime.date.today() + datetime.timedelta(days=(5 - datetime.date.today().weekday()) % 7)).strftime("%A, %d %b %Y"),
     "school_start_time": "09:00",
     "school_end_time": "15:30",
     "slot_duration_mins": 10,
@@ -2003,7 +2481,21 @@ _ptm_slots = [
 
 @router.get("/ptm/event-config", response_model=PTMEventConfigResponse)
 @router.get("/ptm/config", response_model=PTMEventConfigResponse)
-async def get_ptm_event_config():
+async def get_ptm_event_config(db: AsyncSession = Depends(get_db)):
+    from app.models.models import PTMEvent
+    res = await db.execute(select(PTMEvent).order_by(PTMEvent.id.desc()))
+    latest = res.scalars().first()
+    if latest:
+        date_str = f"{latest.start_date} – {latest.end_date}" if latest.end_date and latest.end_date != latest.start_date else latest.start_date
+        return {
+            **_ptm_event_config,
+            "id": str(latest.id),
+            "title": latest.title,
+            "event_date": date_str,
+            "school_start_time": latest.start_time,
+            "school_end_time": latest.end_time,
+            "slot_duration_mins": latest.slot_duration_mins or 10,
+        }
     return _ptm_event_config
 
 def _parse_time_sort_key(t_str: str) -> int:
@@ -2140,7 +2632,7 @@ async def hold_ptm_slot(slot_id: str, db: AsyncSession = Depends(get_db)):
 @router.post("/ptm/slots/book", response_model=PTMSlotResponse)
 async def book_ptm_slot(req: PTMSlotBookRequest, db: AsyncSession = Depends(get_db)):
     await _ensure_ptm_slots_seeded(db)
-    meeting_url = f"https://meet.google.com/edu-ptm-{req.slot_id}-{req.booked_student_id}"
+    meeting_url = f"livekit://edu360-ptm-{req.slot_id}"
     try:
         res = await db.execute(select(PTMSlot).where(PTMSlot.id == req.slot_id).with_for_update())
         db_slot = res.scalars().first()
@@ -2627,7 +3119,7 @@ async def teacher_log_curriculum_unit(req: dict, db: AsyncSession = Depends(get_
                     "completion_pct": pct,
                     "status": row.status,
                     "last_lesson_title": row.last_lesson_title,
-                    "next_milestone_date": "31 Oct 2026 (Unit Checkpoint)"
+                    "next_milestone_date": f"{(datetime.date.today() + datetime.timedelta(days=14)).strftime('%d %b %Y')} (Unit Checkpoint)"
                 }
             }
     except Exception as e:
@@ -2761,9 +3253,32 @@ async def mark_period_attendance(
     Teacher records period attendance for the class roster.
     Inserts master session and student punctuality logs with automated 10m/20m stipulation rules.
     """
-    # 1. Create or register master period session
+    # 1. Ensure subject master row exists (prevents FK IntegrityError 500 if UI sends default/unseeded code)
+    sub_code = (payload.subject_code or "").strip()
+    if not sub_code:
+        raise HTTPException(status_code=400, detail="Subject code is required for period attendance.")
+    subj_res = await db.execute(select(AcademicSubject).where(AcademicSubject.code == sub_code))
+    if not subj_res.scalars().first():
+        default_subject_names = {
+            "MATH-801": "Mathematics",
+            "PHYS-802": "Physics",
+            "CHEM-803": "Chemistry",
+            "ENG-804": "English Literature",
+            "CS-805": "Computer Science",
+        }
+        db.add(AcademicSubject(
+            code=sub_code,
+            name=default_subject_names.get(sub_code, sub_code),
+            faculty_name="Mrs. Ananya Verma",
+            period_slot=payload.time_slot or f"Period {payload.period_no}",
+            class_name=payload.class_name,
+            section=payload.section,
+        ))
+        await db.flush()
+
+    # 2. Create or register master period session
     sess = SubjectAttendanceSession(
-        subject_code=payload.subject_code,
+        subject_code=sub_code,
         class_name=payload.class_name,
         section=payload.section,
         period_no=payload.period_no,
@@ -2788,14 +3303,22 @@ async def mark_period_attendance(
         action = "Present on Time"
         status_val = rec.status
 
-        if rec.status == "Late" or rec.elapsed_minutes > 10.0:
+        if rec.status == "Critical":
+            status_val = "Critical"
+            rule = "CRITICAL_TOO_LATE"
+            action = f"Teacher Allowed Too Late (+{rec.elapsed_minutes:.1f}m)"
+        elif rec.status == "Late" or rec.elapsed_minutes > 10.0:
             if rec.elapsed_minutes > 20.0:
                 status_val = "Absent"
                 rule = "LOCKED_GT_20M"
                 action = "Session Locked (Unexcused >20m)"
+            elif rec.elapsed_minutes > 15.0:
+                status_val = "Critical"
+                rule = "CRITICAL_TOO_LATE"
+                action = f"Critical Too Late (+{rec.elapsed_minutes:.1f}m)"
             else:
                 status_val = "Late"
-                rule = "LATE_GT_10M"
+                rule = "LATE_10_15M"
                 action = f"Flagged Late (+{rec.elapsed_minutes:.1f}m)"
         elif rec.status == "Absent" or status_val == "Absent":
             rule = "UNEXCUSED_BUNK"
@@ -2845,7 +3368,7 @@ async def mark_period_attendance(
         )
         all_e = all_entries_res.scalars().all()
         if all_e:
-            valid_present = sum(1 for e in all_e if e.status in ["Present", "Excused", "Late"])
+            valid_present = sum(1 for e in all_e if e.status in ["Present", "Excused", "Late", "Critical"])
             calc_pct = round((valid_present / len(all_e)) * 100.0, 1)
             st_update_res = await db.execute(select(Student).where(Student.id == s_id))
             st_obj = st_update_res.scalars().first()

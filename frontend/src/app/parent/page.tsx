@@ -1682,7 +1682,7 @@ const DEFAULT_PARENT_FEES = DEFAULT_PARENT_FEES_AARAV;
                       </div>
 
                       <div className="relative z-10 flex items-center justify-between pt-3 border-t border-slate-100 dark:border-slate-800/80 text-xs font-bold text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
-                        <span>Book 10-Min Slot</span>
+                        <span>Book PTM Conference Slot</span>
                         <div className="h-6 w-6 rounded-full bg-slate-100 dark:bg-slate-800 group-hover:bg-[var(--primary)] group-hover:text-white flex items-center justify-center transition-all duration-200">
                           <ArrowRight className="h-3.5 w-3.5 group-hover:translate-x-0.5 transition-transform" />
                         </div>
@@ -1994,7 +1994,7 @@ const DEFAULT_PARENT_FEES = DEFAULT_PARENT_FEES_AARAV;
                     </div>
 
                     {pendingMilestones.length === 0 ? (
-                      <div className="rounded-2xl border border-dashed border-emerald-300 bg-emerald-50/30 p-6 text-center text-xs font-bold text-emerald-800">
+                      <div className="rounded-2xl border border-dashed border-emerald-300 dark:border-emerald-700/80 bg-emerald-50/30 dark:bg-emerald-950/60 p-6 text-center text-xs font-bold text-emerald-800 dark:text-emerald-200">
                         ✓ All fee installments are completely settled. No outstanding dues!
                       </div>
                     ) : (

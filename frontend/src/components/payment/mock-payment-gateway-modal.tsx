@@ -120,7 +120,7 @@ export function MockPaymentGatewayModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4 animate-in fade-in duration-150">
-      <div className="w-full max-w-lg rounded-3xl bg-white dark:bg-slate-900 shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden space-y-0">
+      <div className="w-full max-w-xl rounded-3xl bg-white dark:bg-slate-900 shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden space-y-0">
         
         {/* Header */}
         <div className="p-5 bg-gradient-to-r from-indigo-900 via-slate-900 to-slate-900 text-white flex items-center justify-between border-b border-slate-800">
@@ -251,12 +251,12 @@ export function MockPaymentGatewayModal({
                 </div>
 
                 {/* Scan Instructions & Supported Apps */}
-                <div className="space-y-3 flex-1 text-left w-full">
+                <div className="space-y-3 flex-1 min-w-0 text-left">
                   <div className="space-y-1">
                     <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
                       Scan &amp; Pay using any UPI App:
                     </span>
-                    <div className="flex items-center gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
                       {['Google Pay', 'PhonePe', 'Paytm', 'BHIM', 'CRED'].map(app => (
                         <span key={app} className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
                           {app}
@@ -267,14 +267,14 @@ export function MockPaymentGatewayModal({
 
                   <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-1">
                     <span className="text-[10px] font-semibold text-slate-500 block">School Registered UPI VPA</span>
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono text-xs font-bold text-slate-900 dark:text-white">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="font-mono text-xs font-bold text-slate-900 dark:text-white break-all">
                         {vpaAddress}
                       </span>
                       <button
                         type="button"
                         onClick={handleCopyVpa}
-                        className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-1 hover:underline cursor-pointer"
+                        className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-1 hover:underline cursor-pointer shrink-0"
                       >
                         <Copy className="h-3 w-3" />
                         <span>{copiedVpa ? 'Copied!' : 'Copy VPA'}</span>

@@ -3,10 +3,16 @@ from sqlalchemy.orm import declarative_base
 from sqlalchemy import text
 from app.core.config import settings
 
+_connect_args = {"timeout": 5} if "asyncpg" in settings.DATABASE_URL else {}
+
 engine = create_async_engine(
     settings.DATABASE_URL,
     echo=False,
-    # PostgreSQL-only — no SQLite connect_args needed
+    pool_pre_ping=True,
+    pool_size=10,
+    max_overflow=20,
+    pool_recycle=1800,
+    connect_args=_connect_args,
 )
 
 AsyncSessionLocal = async_sessionmaker(

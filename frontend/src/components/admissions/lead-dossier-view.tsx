@@ -15,6 +15,7 @@ import {
   Flame,
   Sun,
   Snowflake,
+  Zap,
   Clock,
   CheckCircle2,
   AlertCircle,
@@ -40,7 +41,7 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { api } from '@/lib/api';
-import { AdmissionEnquiry } from '@/lib/types';
+import { AdmissionEnquiry, AdmissionFollowup } from '@/lib/types';
 import { ConfirmEnrollmentModal } from '@/components/admissions/confirm-enrollment-modal';
 
 interface LeadDossierViewProps {
@@ -63,10 +64,20 @@ export function LeadDossierView({ enquiryId, backUrl, role }: LeadDossierViewPro
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [copiedPhone, setCopiedPhone] = useState<boolean>(false);
 
-  // Quick Call Logger Form State
-  const [callOutcome, setCallOutcome] = useState<string>('Connected - Positive');
+  // Schedule Follow-up & Call Analysis State
+  const [dossierActionMode, setDossierActionMode] = useState<'idle' | 'schedule' | 'done' | 'analysis'>('idle');
+  const [scheduleDate, setScheduleDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [scheduleTime, setScheduleTime] = useState<string>('11:00');
+  const [scheduleNote, setScheduleNote] = useState<string>('');
+  const [isScheduling, setIsScheduling] = useState<boolean>(false);
+  const [leadFollowups, setLeadFollowups] = useState<AdmissionFollowup[]>([]);
+  const [completingFollowupId, setCompletingFollowupId] = useState<number | null>(null);
+
+  // Quick Call Analysis Form State (After clicking Done)
+  const [callOutcome, setCallOutcome] = useState<'Active' | 'Passive'>('Active');
   const [callNote, setCallNote] = useState<string>('');
   const [callNextDate, setCallNextDate] = useState<string>('');
+  const [callNextTime, setCallNextTime] = useState<string>('11:00');
   const [isSubmittingLog, setIsSubmittingLog] = useState<boolean>(false);
 
   // Drop Lead Modal State
@@ -88,12 +99,13 @@ export function LeadDossierView({ enquiryId, backUrl, role }: LeadDossierViewPro
   const loadEnquiry = async () => {
     setLoading(true);
     try {
-      const data = await api.getEnquiryById(enquiryId);
+      const [data, fuList] = await Promise.all([
+        api.getEnquiryById(enquiryId),
+        api.getAdmissionFollowups(enquiryId),
+      ]);
+      setLeadFollowups(Array.isArray(fuList) ? fuList : []);
       if (data) {
         setEnquiry(data);
-        if (data.next_followup_date) {
-          setCallNextDate(data.next_followup_date);
-        }
         if (data.stage === 'converted') {
           try {
             const credsRes = await api.getEnquiryCredentials(enquiryId);
@@ -137,44 +149,87 @@ export function LeadDossierView({ enquiryId, backUrl, role }: LeadDossierViewPro
     setTimeout(() => setCopiedPhone(false), 2000);
   };
 
-  // Temperature Cycle: hot -> warm -> cold -> hot
+  // Lead Status Toggle: Passive (cold) <-> Active (warm)
   const handleCycleTemperature = async () => {
     if (!enquiry) return;
-    const current = enquiry.lead_temperature || 'warm';
-    const nextMap: Record<string, 'hot' | 'warm' | 'cold'> = {
-      hot: 'warm',
-      warm: 'cold',
-      cold: 'hot'
-    };
-    const nextTemp = nextMap[current] || 'warm';
+    const isPassive = enquiry.lead_temperature === 'cold';
+    const nextTemp: 'warm' | 'cold' = isPassive ? 'warm' : 'cold';
+    const nextLabel = nextTemp === 'cold' ? 'Passive' : 'Active';
 
     try {
       await api.updateEnquiryTemperature(enquiry.id, nextTemp);
       setEnquiry((prev: AdmissionEnquiry | null) => prev ? { ...prev, lead_temperature: nextTemp } : null);
-      triggerToast(`Lead priority updated to ${nextTemp.toUpperCase()}`);
+      triggerToast(`Lead status updated to ${nextLabel}`);
     } catch (err) {
-      console.error('Failed to update temperature:', err);
-      triggerToast('Failed to update lead temperature.');
+      console.error('Failed to update lead status:', err);
+      triggerToast('Failed to update lead status.');
     }
   };
 
-  // Submit Call Interaction Log
+  // Schedule Follow-up (Date + Time)
+  const handleScheduleFollowup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!enquiry || !scheduleDate) return;
+    setIsScheduling(true);
+    try {
+      await api.createAdmissionFollowup(enquiry.id, {
+        scheduled_date: scheduleDate,
+        scheduled_time: scheduleTime || '11:00',
+        reminder_note: scheduleNote.trim() || undefined,
+      });
+      setScheduleNote('');
+      setDossierActionMode('idle');
+      await loadEnquiry();
+      triggerToast(`Follow-up scheduled for ${scheduleDate} ${scheduleTime || '11:00'}.`);
+    } catch (err) {
+      console.error('Failed to schedule follow-up:', err);
+      triggerToast('Failed to schedule follow-up.');
+    } finally {
+      setIsScheduling(false);
+    }
+  };
+
+  // Submit Call Analysis Log (After clicking Done -> Active / Passive ONLY)
   const handleAddCallLog = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!enquiry || !callNote.trim()) return;
 
     setIsSubmittingLog(true);
     try {
-      await api.logCallOutcome(enquiry.id, {
-        outcome: callOutcome,
-        note: callNote.trim(),
-        next_followup_date: callNextDate || undefined,
-        stage: 'followup'
-      });
+      const targetFuId =
+        completingFollowupId ??
+        leadFollowups.find((f) => f.status === 'Pending' || f.status === 'Scheduled')?.id ??
+        null;
 
+      if (targetFuId) {
+        await api.completeAdmissionFollowup(targetFuId, {
+          outcome_status: callOutcome,
+          call_notes: callNote.trim(),
+        });
+        if (callNextDate) {
+          await api.createAdmissionFollowup(enquiry.id, {
+            scheduled_date: callNextDate,
+            scheduled_time: callNextTime || '11:00',
+            reminder_note: 'Follow-up after call analysis',
+          });
+        }
+      } else {
+        const nextStr = callNextDate ? `${callNextDate}${callNextTime ? ` ${callNextTime}` : ''}` : undefined;
+        await api.logCallOutcome(enquiry.id, {
+          outcome: callOutcome,
+          lead_temperature: callOutcome === 'Active' ? 'warm' : 'cold',
+          note: callNote.trim(),
+          next_followup_date: nextStr,
+          stage: 'followup',
+        });
+      }
+
+      setCompletingFollowupId(null);
+      setDossierActionMode('idle');
       setCallNote('');
+      setCallNextDate('');
       await loadEnquiry();
-      triggerToast('Call interaction logged & timeline updated.');
+      triggerToast(`Call analysis saved (${callOutcome}) & status updated.`);
     } catch (err) {
       console.error('Failed to save call log:', err);
       triggerToast('Failed to save log. Please try again.');
@@ -328,24 +383,20 @@ export function LeadDossierView({ enquiryId, backUrl, role }: LeadDossierViewPro
                 {isConverted ? 'Enrolled in SIS ✓' : isDropped ? 'Dropped' : enquiry.stage}
               </span>
 
-              {/* Lead Priority / Temperature Pill */}
+              {/* Lead Status Pill: Active / Passive ONLY */}
               {!isConverted && !isDropped && (
                 <button
                   type="button"
                   onClick={handleCycleTemperature}
-                  title="Click to cycle priority (Hot -> Warm -> Cold)"
+                  title="Click to toggle status (Passive ↔ Active)"
                   className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold border transition-all cursor-pointer ${
-                    temp === 'hot'
-                      ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-900'
-                      : temp === 'warm'
-                      ? 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900'
-                      : 'bg-sky-50 text-sky-700 border-sky-200 hover:bg-sky-100 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-900'
+                    temp !== 'cold'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900'
+                      : 'bg-slate-100 text-slate-700 border-slate-300 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
                   }`}
                 >
-                  {temp === 'hot' ? <Flame className="h-3 w-3 text-rose-600 animate-pulse" /> :
-                   temp === 'warm' ? <Sun className="h-3 w-3 text-amber-600" /> :
-                   <Snowflake className="h-3 w-3 text-sky-600" />}
-                  <span className="capitalize">{temp} Lead</span>
+                  {temp !== 'cold' ? <Zap className="h-3 w-3 text-emerald-600" /> : <Snowflake className="h-3 w-3 text-slate-500" />}
+                  <span>{temp !== 'cold' ? 'Active Lead' : 'Passive Lead'}</span>
                 </button>
               )}
             </div>
@@ -370,18 +421,15 @@ export function LeadDossierView({ enquiryId, backUrl, role }: LeadDossierViewPro
               <button
                 type="button"
                 onClick={() => {
+                  setDossierActionMode(prev => prev === 'schedule' ? 'idle' : 'schedule');
                   const formEl = document.getElementById('log-call-form');
-                  if (formEl) {
-                    formEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                    const textarea = formEl.querySelector('textarea');
-                    if (textarea) textarea.focus();
-                  }
+                  if (formEl) formEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
                 }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--primary)] hover:opacity-95 text-white shadow-sm shadow-[var(--primary)]/20 text-xs font-bold transition-all shadow-xs cursor-pointer"
-                title="Add New Follow-Up Interaction"
+                title="Schedule Follow-up Date & Time"
               >
-                <Plus className="h-3.5 w-3.5" />
-                <span>Add Follow-up</span>
+                <Calendar className="h-3.5 w-3.5" />
+                <span>Schedule</span>
               </button>
               <button
                 type="button"
@@ -689,81 +737,345 @@ export function LeadDossierView({ enquiryId, backUrl, role }: LeadDossierViewPro
         <div className="lg:col-span-8 space-y-6">
           
           {/* Section 1: Interaction Logging Form */}
-          {!isConverted && !isDropped && (
+          {!isConverted && !isDropped && (() => {
+            const openFollowups = leadFollowups.filter((f) => f.status !== 'Completed');
+            const pastFollowups = leadFollowups.filter((f) => f.status === 'Completed');
+            const activeTargetFu = completingFollowupId
+              ? leadFollowups.find((f) => f.id === completingFollowupId) || null
+              : null;
+            return (
             <div id="log-call-form" className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs space-y-4">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
                 <div className="flex items-center gap-2">
                   <MessageSquare className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                   <h2 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-200">
-                    Add Follow-Up / Log Parent Call
+                    {dossierActionMode === 'schedule'
+                      ? 'Schedule Follow-Up Call (Date + Time)'
+                      : dossierActionMode === 'done'
+                      ? 'Call Analysis & Outcome Sheet'
+                      : dossierActionMode === 'analysis'
+                      ? `Past Follow-ups & Call Analysis (${pastFollowups.length})`
+                      : 'Follow-ups & Call Tracker'}
                   </h2>
                 </div>
-                <span className="text-[10px] font-bold text-slate-400">Live Call CRM</span>
+                {dossierActionMode === 'idle' ? (
+                  <button
+                    type="button"
+                    onClick={() => setDossierActionMode('analysis')}
+                    className="px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1.5"
+                  >
+                    <History className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                    <span>Analysis ({pastFollowups.length})</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCompletingFollowupId(null);
+                      setDossierActionMode('idle');
+                    }}
+                    className="px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1.5"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    <span>Close</span>
+                  </button>
+                )}
               </div>
 
-              <form onSubmit={handleAddCallLog} className="space-y-3.5">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Call Outcome / Milestone
-                    </label>
-                    <select
-                      value={callOutcome}
-                      onChange={(e) => setCallOutcome(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:border-blue-600 focus:outline-none"
-                    >
-                      <option value="Connected - Positive">Connected - High Interest (Positive)</option>
-                      <option value="Connected - Callback Requested">Connected - Callback Requested</option>
-                      <option value="Connected - Campus Visit Booked">Connected - Campus Visit / Demo Booked</option>
-                      <option value="Connected - Fee Negotiation">Connected - Fee Negotiation in Progress</option>
-                      <option value="Ringing - No Response">Ringing - No Answer</option>
-                      <option value="Switched Off / Busy">Switched Off / Busy</option>
-                    </select>
+              {dossierActionMode === 'idle' ? null : dossierActionMode === 'analysis' ? (
+                <div className="space-y-2.5">
+                  {pastFollowups.length === 0 ? (
+                    <div className="py-6 text-center text-xs text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
+                      No completed follow-ups yet. Click <strong>Done</strong> on a scheduled or pending follow-up to log what they talked.
+                    </div>
+                  ) : (
+                    pastFollowups.map((fu) => (
+                      <div
+                        key={fu.id}
+                        className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/30 dark:bg-emerald-950/15 p-3.5 space-y-1.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="font-bold text-slate-900 dark:text-white">
+                            {fu.scheduled_date} &bull; {fu.scheduled_time}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            fu.outcome_status === 'Passive'
+                              ? 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                              : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300'
+                          }`}>
+                            {fu.outcome_status || 'Active'}
+                          </span>
+                        </div>
+                        {fu.reminder_note && (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Scheduled note: {fu.reminder_note}
+                          </p>
+                        )}
+                        <p className="text-xs text-slate-800 dark:text-slate-200 bg-white dark:bg-slate-900/80 rounded-lg px-3 py-2 border border-emerald-200/70 dark:border-emerald-900/50">
+                          <span className="font-bold text-emerald-700 dark:text-emerald-400 mr-1.5">What they said:</span>
+                          {fu.call_notes || 'No call notes recorded.'}
+                        </p>
+                      </div>
+                    ))
+                  )}
+                </div>
+              ) : dossierActionMode === 'schedule' ? (
+                <form onSubmit={handleScheduleFollowup} className="space-y-3.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        Follow-up Date *
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={scheduleDate}
+                        onChange={(e) => setScheduleDate(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:border-blue-600 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        Follow-up Time *
+                      </label>
+                      <input
+                        type="time"
+                        required
+                        value={scheduleTime}
+                        onChange={(e) => setScheduleTime(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:border-blue-600 focus:outline-none"
+                      />
+                    </div>
                   </div>
-
                   <div>
                     <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Schedule Next Follow-Up Date
+                      Reminder Note (Optional)
                     </label>
                     <input
-                      type="date"
-                      value={callNextDate}
-                      onChange={(e) => setCallNextDate(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:border-blue-600 focus:outline-none"
+                      type="text"
+                      value={scheduleNote}
+                      onChange={(e) => setScheduleNote(e.target.value)}
+                      placeholder="e.g. Confirm fee installment plan & demo timing"
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 focus:border-blue-600 focus:outline-none"
                     />
                   </div>
-                </div>
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-[11px] text-slate-400">
+                      Appears in Today&apos;s Calling Queue 🔔 on scheduled date
+                    </span>
+                    <button
+                      type="submit"
+                      disabled={isScheduling || !scheduleDate}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-all disabled:opacity-50 cursor-pointer shadow-xs"
+                    >
+                      <Calendar className="h-3.5 w-3.5" />
+                      <span>{isScheduling ? 'Scheduling...' : 'Schedule Follow-up'}</span>
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <form onSubmit={handleAddCallLog} className="space-y-3.5">
+                  {activeTargetFu && (
+                    <div className="rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 px-3 py-2 text-xs flex items-center justify-between gap-2">
+                      <span className="font-semibold text-blue-800 dark:text-blue-200">
+                        Completing {activeTargetFu.status} Follow-up: <strong>{activeTargetFu.scheduled_date} &bull; {activeTargetFu.scheduled_time}</strong>
+                      </span>
+                      <span className="text-[11px] text-blue-600 dark:text-blue-300 truncate max-w-[200px]">
+                        {activeTargetFu.reminder_note || ''}
+                      </span>
+                    </div>
+                  )}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Lead Status After Call (Active / Passive) *
+                    </label>
+                    <div className="grid grid-cols-2 gap-2.5 text-xs">
+                      {[
+                        { id: 'Active', label: '⚡ Active', desc: 'Engaged / Interested in proceeding' },
+                        { id: 'Passive', label: '💤 Passive', desc: 'Not ready yet / Nurture queue' }
+                      ].map(item => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setCallOutcome(item.id as 'Active' | 'Passive')}
+                          className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                            callOutcome === item.id
+                              ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 ring-2 ring-blue-500/20'
+                              : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <span className="font-bold block text-slate-900 dark:text-white">{item.label}</span>
+                          <span className="text-[10px] text-slate-500 block mt-0.5">{item.desc}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Call Summary &amp; Parent Notes *
-                  </label>
-                  <textarea
-                    rows={3}
-                    required
-                    placeholder="Enter what the parent stated during the call (e.g. Inquired about robotics club, requested syllabus PDF via WhatsApp, father visiting campus on Thursday)..."
-                    value={callNote}
-                    onChange={(e) => setCallNote(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-3 text-xs text-slate-800 dark:text-slate-200 focus:border-blue-600 focus:outline-none leading-relaxed"
-                  />
-                </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      What did the parent say? (Call Analysis Notes) *
+                    </label>
+                    <textarea
+                      rows={3}
+                      required
+                      placeholder="Enter what the parent stated during the call..."
+                      value={callNote}
+                      onChange={(e) => setCallNote(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-3 text-xs text-slate-800 dark:text-slate-200 focus:border-blue-600 focus:outline-none leading-relaxed"
+                    />
+                  </div>
 
-                <div className="flex items-center justify-between pt-1">
-                  <span className="text-[11px] text-slate-400">
-                    Appends to official lead dossier timeline
-                  </span>
-                  <button
-                    type="submit"
-                    disabled={isSubmittingLog || !callNote.trim()}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[var(--primary)] hover:opacity-95 text-white shadow-sm shadow-[var(--primary)]/20 text-xs font-bold transition-all disabled:opacity-50 cursor-pointer shadow-xs"
-                  >
-                    <Send className="h-3.5 w-3.5" />
-                    <span>{isSubmittingLog ? 'Saving...' : 'Add Follow-up Log'}</span>
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        Next Follow-up Date (Optional)
+                      </label>
+                      <input
+                        type="date"
+                        value={callNextDate}
+                        onChange={(e) => setCallNextDate(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:border-blue-600 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        Next Follow-up Time
+                      </label>
+                      <input
+                        type="time"
+                        value={callNextTime}
+                        onChange={(e) => setCallNextTime(e.target.value)}
+                        disabled={!callNextDate}
+                        className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:border-blue-600 focus:outline-none disabled:opacity-50"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-[11px] text-slate-400">
+                      Updates Active/Passive status &amp; dossier timeline in DB
+                    </span>
+                    <button
+                      type="submit"
+                      disabled={isSubmittingLog || !callNote.trim()}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm text-xs font-bold transition-all disabled:opacity-50 cursor-pointer"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <span>{isSubmittingLog ? 'Saving...' : 'Save Call Analysis'}</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* Scheduled & Pending Follow-ups List for This Lead */}
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-black text-slate-800 dark:text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
+                    <Clock className="h-3.5 w-3.5 text-amber-500" />
+                    <span>Scheduled &amp; Pending Follow-ups ({openFollowups.length} Open)</span>
+                  </h3>
                 </div>
-              </form>
+                {openFollowups.length === 0 ? (
+                  <p className="text-[11px] text-slate-400 italic">
+                    No open scheduled or pending follow-ups. Pick a date &amp; time above to schedule one.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {openFollowups.map((fu) => {
+                      const isPending = fu.status === 'Pending';
+                      return (
+                        <div
+                          key={fu.id}
+                          className={`rounded-xl border p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+                            isPending
+                              ? 'border-rose-200 bg-rose-50/50 dark:border-rose-900/70 dark:bg-rose-950/20'
+                              : 'border-blue-200 bg-blue-50/30 dark:border-blue-900/60 dark:bg-blue-950/15'
+                          }`}
+                        >
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-bold text-slate-900 dark:text-white">
+                                {fu.scheduled_date} &bull; {fu.scheduled_time}
+                              </span>
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                isPending
+                                  ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/80 dark:text-rose-300'
+                                  : 'bg-blue-100 text-blue-700 dark:bg-blue-950/80 dark:text-blue-300'
+                              }`}>
+                                {isPending
+                                  ? fu.minutes_overdue > 0
+                                    ? `Pending (${fu.minutes_overdue}m overdue)`
+                                    : 'Pending (Time Passed)'
+                                  : fu.status}
+                              </span>
+                            </div>
+                            {fu.reminder_note && (
+                              <p className="text-[11px] text-slate-600 dark:text-slate-300">{fu.reminder_note}</p>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCompletingFollowupId(fu.id);
+                              setCallOutcome(enquiry.lead_temperature === 'cold' ? 'Passive' : 'Active');
+                              setDossierActionMode('done');
+                            }}
+                            className="shrink-0 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span>Done</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Past Follow-ups & Call Analysis List */}
+              {pastFollowups.length > 0 && (
+                <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                  <h3 className="text-xs font-black text-slate-800 dark:text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
+                    <History className="h-3.5 w-3.5 text-emerald-600" />
+                    <span>Past Follow-ups &amp; What They Talked ({pastFollowups.length})</span>
+                  </h3>
+                  <div className="space-y-2">
+                    {pastFollowups.map((fu) => (
+                      <div
+                        key={fu.id}
+                        className="rounded-xl border border-emerald-200 bg-emerald-50/30 dark:border-emerald-900/60 dark:bg-emerald-950/15 p-3 space-y-1 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="font-bold text-slate-900 dark:text-white">
+                            {fu.scheduled_date} &bull; {fu.scheduled_time}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300">
+                              Completed
+                            </span>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              fu.outcome_status === 'Passive'
+                                ? 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                                : 'bg-blue-100 text-blue-700 dark:bg-blue-950/80 dark:text-blue-300'
+                            }`}>
+                              {fu.outcome_status || 'Active'}
+                            </span>
+                          </div>
+                        </div>
+                        {fu.call_notes && (
+                          <p className="text-[11px] text-slate-700 dark:text-slate-200">
+                            &ldquo;{fu.call_notes}&rdquo;
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
-          )}
+            );
+          })()}
 
           {/* Section 2: Chronological Interaction & Call History Timeline */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs space-y-4">

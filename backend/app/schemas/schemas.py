@@ -17,6 +17,8 @@ class UserResponse(UserBase):
     grade_tier: Optional[str] = None
     is_junior_k5: Optional[bool] = None
     student_id: Optional[int] = None
+    class_name: Optional[str] = None
+    section: Optional[str] = None
     class Config:
         from_attributes = True
 
@@ -262,7 +264,7 @@ class AdmissionEnquiryCreate(BaseModel):
     email: str
     phone: str
     target_grade: str
-    lead_temperature: Optional[str] = "warm"
+    lead_temperature: Optional[str] = "cold"
     source: Optional[str] = "Website"
     doc_report_card: Optional[bool] = False
     doc_birth_cert: Optional[bool] = False
@@ -289,6 +291,38 @@ class CallLogPayload(BaseModel):
     lead_temperature: Optional[str] = None
     drop_reason: Optional[str] = None
 
+class AdmissionFollowupCreate(BaseModel):
+    scheduled_date: str
+    scheduled_time: str = "10:00"
+    reminder_note: Optional[str] = None
+
+class AdmissionFollowupComplete(BaseModel):
+    outcome_status: str = "Active"  # Active | Passive
+    call_notes: str
+
+class AdmissionFollowupResponse(BaseModel):
+    id: int
+    enquiry_id: int
+    scheduled_date: str
+    scheduled_time: str
+    scheduled_at: datetime.datetime
+    reminder_note: Optional[str] = None
+    status: str
+    outcome_status: Optional[str] = None
+    call_notes: Optional[str] = None
+    completed_at: Optional[datetime.datetime] = None
+    created_at: datetime.datetime
+    student_name: Optional[str] = None
+    parent_name: Optional[str] = None
+    phone: Optional[str] = None
+    target_grade: Optional[str] = None
+    lead_temperature: Optional[str] = None
+    stage: Optional[str] = None
+    is_overdue: bool = False
+    minutes_overdue: int = 0
+    class Config:
+        from_attributes = True
+
 class AdmissionEnquiryResponse(BaseModel):
     id: int
     student_name: str
@@ -297,7 +331,7 @@ class AdmissionEnquiryResponse(BaseModel):
     phone: str
     target_grade: str
     stage: str
-    lead_temperature: Optional[str] = "warm"
+    lead_temperature: Optional[str] = "cold"
     source: Optional[str] = "Website"
     doc_report_card: Optional[bool] = False
     doc_birth_cert: Optional[bool] = False
@@ -362,6 +396,7 @@ class VendorEquipmentResponse(BaseModel):
 # --- Exit Clearance Schemas ---
 class ExitClearanceInitiateRequest(BaseModel):
     student_id: int
+    student_name: Optional[str] = None
     fee_cleared: bool = True
     library_cleared: bool = True
     inventory_cleared: bool = True
@@ -409,9 +444,17 @@ class LiveClassResponse(BaseModel):
 class AttendanceJoinSimulate(BaseModel):
     student_id: int
     minutes_elapsed: float  # e.g., 5.0 for on time, 12.5 for late
+    subject_code: Optional[str] = "MATH-801"
+    class_name: Optional[str] = "Class 8"
+    section: Optional[str] = "B"
+    period_no: Optional[int] = 1
 
 class AttendanceOverride(BaseModel):
-    status: str  # Present, Late, Absent
+    status: str  # Present, Late, Critical, Absent
+    subject_code: Optional[str] = "MATH-801"
+    class_name: Optional[str] = "Class 8"
+    section: Optional[str] = "B"
+    period_no: Optional[int] = 1
 
 class AttendanceRecordResponse(BaseModel):
     id: int
@@ -1717,6 +1760,7 @@ class SubjectAttendanceLedgerItem(BaseModel):
     total: int
     onTime: int
     lateCount: int
+    criticalCount: int = 0
     avgLateMins: float
     excused: int
     unexcused: int

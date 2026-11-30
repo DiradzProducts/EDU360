@@ -669,10 +669,13 @@ html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside .bg-sla
   border-color: var(--sidebar-border) !important;
 }
 
-html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button span.rounded-full {
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button span.rounded-full,
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button span.rounded-md,
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button span.rounded-lg,
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button span.rounded {
   background-color: rgba(255, 255, 255, 0.14) !important;
-  color: var(--sidebar-text) !important;
-  border-color: rgba(255, 255, 255, 0.22) !important;
+  color: #F8FAFC !important;
+  border-color: rgba(255, 255, 255, 0.24) !important;
 }
 
 html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside span.uppercase {
@@ -682,11 +685,11 @@ html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside span.up
 }
 
 /* Sidebar Inactive Navigation Links */
-html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button:not(.bg-blue-600):not(.bg-blue-700):not(.bg-\[\#2563EB\]):not(.bg-\[\#84CC16\]):not(.bg-\[\#A3E635\]) {
-  color: var(--sidebar-muted) !important;
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button:not(.bg-blue-600):not(.bg-blue-700):not(.bg-\[\#2563EB\]):not(.bg-\[\#84CC16\]):not(.bg-\[\#A3E635\]):not(.bg-\[var\(--primary\)\]) {
+  color: #E2E8F0 !important;
 }
 
-html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button:not(.bg-blue-600):not(.bg-blue-700):not(.bg-\[\#2563EB\]):not(.bg-\[\#84CC16\]):not(.bg-\[\#A3E635\]):hover {
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button:not(.bg-blue-600):not(.bg-blue-700):not(.bg-\[\#2563EB\]):not(.bg-\[\#84CC16\]):not(.bg-\[\#A3E635\]):not(.bg-\[var\(--primary\)\]):hover {
   background-color: var(--sidebar-hover) !important;
   color: #FFFFFF !important;
 }
@@ -694,7 +697,8 @@ html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button:
 /* Sidebar Active Navigation Link -> Dynamically themed per palette */
 html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button.bg-blue-600,
 html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button.bg-blue-700,
-html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button.bg-\[\#2563EB\] {
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button.bg-\[\#2563EB\],
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button.bg-\[var\(--primary\)\] {
   background-color: var(--primary) !important;
   color: var(--primary-foreground) !important;
   box-shadow: 0 4px 14px var(--accent-shadow) !important;
@@ -703,11 +707,38 @@ html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button.
 html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button.bg-blue-600 svg,
 html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button.bg-blue-700 svg,
 html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button.bg-\[\#2563EB\] svg,
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button.bg-\[var\(--primary\)\] svg,
 html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button.bg-blue-600 span,
 html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button.bg-blue-700 span,
-html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button.bg-\[\#2563EB\] span {
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button.bg-\[\#2563EB\] span,
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button.bg-\[var\(--primary\)\] span {
   color: var(--primary-foreground) !important;
   font-weight: 700 !important;
+}
+
+/* Dark Sidebar Sleek Scrollbar & Expanded Width (Prevents label truncation across all portals) */
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside ::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside ::-webkit-scrollbar-track {
+  background: var(--sidebar-bg) !important;
+}
+
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside ::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35) !important;
+  border-radius: 9999px;
+}
+
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside ::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.6) !important;
+}
+
+@media (min-width: 768px) {
+  html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside:not([class*="72px"]) {
+    min-width: 288px;
+  }
 }
 
 /* ========================================================================== */
@@ -797,13 +828,30 @@ html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) .dark\:border
   border-color: var(--primary-soft-border) !important;
 }
 
-/* F. High-Contrast Text inside Soft Badges (Light mode legible dark, Dark mode bright) */
-html:not(.dark):not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) .text-blue-700,
-html:not(.dark):not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) .text-blue-800,
-html:not(.dark):not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) .text-violet-700,
-html:not(.dark):not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) .text-indigo-700 {
+/* F. High-Contrast Text inside Soft Badges (Light mode legible dark, Dark mode bright — scoped away from dark aside) */
+html:not(.dark):not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) main .text-blue-700,
+html:not(.dark):not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) main .text-blue-800,
+html:not(.dark):not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) main .text-violet-700,
+html:not(.dark):not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) main .text-indigo-700 {
   color: var(--text-primary) !important;
   font-weight: 700 !important;
+}
+
+/* F2. Ensure ALL badges/pills & active items inside dark <aside> stay crisp white/high-contrast */
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button span.rounded-full,
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button span.rounded-md,
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button span.rounded-lg,
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button span.rounded {
+  background-color: rgba(255, 255, 255, 0.14) !important;
+  color: #F8FAFC !important;
+  border-color: rgba(255, 255, 255, 0.24) !important;
+}
+
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button.bg-\[var\(--primary\)\] svg,
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button.bg-\[var\(--primary\)\] span,
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button.bg-blue-600 svg,
+html:not(:has(.public-marketing)):not(:has(.junior-jungle-portal)) aside button.bg-blue-600 span {
+  color: var(--primary-foreground) !important;
 }
 
 /* G. Focus Rings */

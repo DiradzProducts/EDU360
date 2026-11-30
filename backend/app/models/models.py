@@ -303,6 +303,23 @@ class AdmissionEnquiry(Base):
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
 
+class AdmissionFollowup(Base):
+
+    __tablename__ = "admission_followups"
+
+    id = Column(Integer, primary_key=True, index=True)
+    enquiry_id = Column(Integer, ForeignKey("admission_enquiries.id", ondelete="CASCADE"), nullable=False, index=True)
+    scheduled_date = Column(String(20), nullable=False)
+    scheduled_time = Column(String(10), nullable=False, default="10:00")
+    scheduled_at = Column(DateTime, nullable=False, index=True)
+    reminder_note = Column(Text, nullable=True)
+    status = Column(String(20), default="Scheduled", index=True)  # Scheduled, Pending, Completed
+    outcome_status = Column(String(20), nullable=True)  # Active, Passive
+    call_notes = Column(Text, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
 
 class Event(Base):
 

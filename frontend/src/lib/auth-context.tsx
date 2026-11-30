@@ -118,6 +118,8 @@ const defaultUsers: Record<UserRole, User> = {
   }
 };
 
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -125,6 +127,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const [user, setUser] = useState<User | null>(null);
   const [mounted, setMounted] = useState(false);
+  const [showBackLogoutModal, setShowBackLogoutModal] = useState(false);
+
+  const GUARDED_PORTALS = [
+    '/admin',
+    '/academic_coordinator',
+    '/exam_coordinator',
+    '/admissions_coordinator',
+    '/accounts_coordinator',
+    '/teacher',
+    '/parent',
+    '/student',
+    '/junior',
+  ];
 
   // Helper to set session cookie for Next.js route protection
   const syncSessionCookie = (activeRole: string | null) => {
@@ -169,42 +184,105 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [user, mounted]);
 
-  // BFCache (Back-Forward Cache) Protection:
-  // If user navigates via browser Back/Forward after logout, prevent viewing stale cached portal snapshot
+  // BFCache (Back-Forward Cache) + Browser Back/Forward Navigation Guard (8 roles + /junior):
+  // - Back from any portal dashboard prompts "You want to log out?"
+  // - Forward into any portal after logout redirects to /login
   useEffect(() => {
+    if (!mounted || typeof window === 'undefined') return;
+    const isGuardedPortal = () =>
+      GUARDED_PORTALS.some(p => window.location.pathname === p || window.location.pathname.startsWith(`${p}/`));
+
+    if (user && isGuardedPortal() && !window.history.state?.edu360PortalGuard) {
+      window.history.pushState({ edu360PortalGuard: true }, '', window.location.href);
+    }
+
+    const handlePopState = () => {
+      if (!isGuardedPortal()) return;
+      const stored = localStorage.getItem('edu360_active_user');
+      const hasCookie = document.cookie.includes('edu360_session=');
+      if (!stored || !hasCookie) {
+        window.location.replace('/login');
+        return;
+      }
+      if (user) {
+        window.history.pushState({ edu360PortalGuard: true }, '', window.location.href);
+        setShowBackLogoutModal(true);
+      }
+    };
+
     const handlePageShow = (event: PageTransitionEvent) => {
-      if (event.persisted) {
-        const stored = typeof window !== 'undefined' ? localStorage.getItem('edu360_active_user') : null;
-        const hasCookie = typeof document !== 'undefined' && document.cookie.includes('edu360_session=');
-        if (!stored || !hasCookie) {
+      if (event.persisted || isGuardedPortal()) {
+        const stored = localStorage.getItem('edu360_active_user');
+        const hasCookie = document.cookie.includes('edu360_session=');
+        if (isGuardedPortal() && (!stored || !hasCookie)) {
           window.location.replace('/login');
         }
       }
     };
+    window.addEventListener('popstate', handlePopState);
     window.addEventListener('pageshow', handlePageShow);
-    return () => window.removeEventListener('pageshow', handlePageShow);
-  }, []);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, [mounted, user]);
 
   const getRoleRoute = (targetRole: UserRole): string => {
     return `/${targetRole}`;
   };
 
-  const loginAs = (role: UserRole) => {
-    const selected = defaultUsers[role];
-    setUser(selected);
-    localStorage.setItem('edu360_active_user', JSON.stringify(selected));
-    syncSessionCookie(role);
-    if (typeof window !== 'undefined') {
-      window.location.replace(getRoleRoute(role));
+  const persistAuthSession = (activeUser: User) => {
+    localStorage.setItem('edu360_active_user', JSON.stringify(activeUser));
+    localStorage.setItem('edu360_role', activeUser.role);
+    if (activeUser.access_token) {
+      localStorage.setItem('edu360_token', activeUser.access_token);
     } else {
-      router.replace(getRoleRoute(role));
+      localStorage.removeItem('edu360_token');
+    }
+    syncSessionCookie(activeUser.role);
+  };
+
+  const fetchDemoJwtSession = async (targetRole: UserRole): Promise<User> => {
+    const fallbackUser = defaultUsers[targetRole];
+    try {
+      const res = await fetch(`${API_BASE}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: fallbackUser.username || targetRole,
+          password: 'Password123',
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.user && data?.access_token) {
+          return {
+            ...fallbackUser,
+            ...data.user,
+            access_token: data.access_token,
+          };
+        }
+      }
+    } catch {
+      // Fallback to local profile if backend unreachable
+    }
+    return fallbackUser;
+  };
+
+  const loginAs = async (targetRole: UserRole) => {
+    const authenticated = await fetchDemoJwtSession(targetRole);
+    setUser(authenticated);
+    persistAuthSession(authenticated);
+    if (typeof window !== 'undefined') {
+      window.location.replace(getRoleRoute(targetRole));
+    } else {
+      router.replace(getRoleRoute(targetRole));
     }
   };
 
   const loginWithCredentials = (newUser: User) => {
     setUser(newUser);
-    localStorage.setItem('edu360_active_user', JSON.stringify(newUser));
-    syncSessionCookie(newUser.role);
+    persistAuthSession(newUser);
     const isJunior = newUser.is_junior_k5 || newUser.grade_tier === 'k5' || newUser.username === 'junior';
     const targetRoute = isJunior ? '/junior' : getRoleRoute(newUser.role);
     if (typeof window !== 'undefined') {
@@ -217,6 +295,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const logout = () => {
     setUser(null);
     localStorage.removeItem('edu360_active_user');
+    localStorage.removeItem('edu360_user');
+    localStorage.removeItem('edu360_token');
+    localStorage.removeItem('access_token');
+    localStorage.removeItem('edu360_role');
     syncSessionCookie(null);
     if (typeof window !== 'undefined') {
       window.location.replace('/login');
@@ -225,11 +307,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const switchRole = (newRole: UserRole) => {
-    const selected = defaultUsers[newRole];
-    setUser(selected);
-    localStorage.setItem('edu360_active_user', JSON.stringify(selected));
-    syncSessionCookie(newRole);
+  const switchRole = async (newRole: UserRole) => {
+    const authenticated = await fetchDemoJwtSession(newRole);
+    setUser(authenticated);
+    persistAuthSession(authenticated);
     if (typeof window !== 'undefined') {
       window.location.replace(getRoleRoute(newRole));
     } else {
@@ -253,6 +334,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }}
     >
       {children}
+      {showBackLogoutModal && (
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4">
+            <div className="space-y-1.5">
+              <h3 className="text-base font-black text-slate-900 dark:text-white">
+                Do you want to log out?
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Navigating back will sign you out of your {user?.role?.replace('_', ' ') || 'active'} session and require login again.
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowBackLogoutModal(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowBackLogoutModal(false);
+                  logout();
+                }}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+              >
+                OK, Log Out
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </AuthContext.Provider>
   );
 }

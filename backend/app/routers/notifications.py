@@ -123,10 +123,13 @@ async def get_notifications(
     
     if user_id is not None and role:
         r_clean = role.lower()
-        # Match user ID specifically or match role-wide notification (including "all")
+        # Match user ID specifically or match role-wide broadcast (recipient_user_id IS NULL) or "all"
         conditions.append(or_(
             Notification.recipient_user_id == user_id,
-            Notification.recipient_role.in_([r_clean, r_clean.upper()]),
+            and_(
+                Notification.recipient_user_id.is_(None),
+                Notification.recipient_role.in_([r_clean, r_clean.upper()])
+            ),
             Notification.recipient_role.in_(["all", "ALL"])
         ))
     elif user_id is not None:

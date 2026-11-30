@@ -462,6 +462,28 @@ export interface AdmissionEnquiry {
   created_at: string;
 }
 
+export interface AdmissionFollowup {
+  id: number;
+  enquiry_id: number;
+  scheduled_date: string;
+  scheduled_time: string;
+  scheduled_at: string;
+  reminder_note?: string | null;
+  status: 'Scheduled' | 'Pending' | 'Completed';
+  outcome_status?: 'Active' | 'Passive' | string | null;
+  call_notes?: string | null;
+  completed_at?: string | null;
+  created_at: string;
+  student_name?: string | null;
+  parent_name?: string | null;
+  phone?: string | null;
+  target_grade?: string | null;
+  lead_temperature?: 'hot' | 'warm' | 'cold' | string | null;
+  stage?: string | null;
+  is_overdue: boolean;
+  minutes_overdue: number;
+}
+
 export interface DirectEnrollPayload {
   student_name: string;
   parent_name: string;
@@ -543,7 +565,7 @@ export interface AttendanceRecord {
   student_name: string;
   join_timestamp?: string;
   minutes_late: number;
-  status: 'Present' | 'Late' | 'Absent' | 'Leave' | 'Excused Leave';
+  status: 'Present' | 'Late' | 'Pending Gatekeeper' | 'Critical' | 'Waiting' | 'Absent' | 'Leave' | 'Excused Leave';
   teacher_override: boolean;
   date: string;
 }
@@ -1866,6 +1888,7 @@ export interface SubjectAttendanceData {
   total: number;
   onTime: number;
   lateCount: number;
+  criticalCount?: number;
   avgLateMins: number;
   excused: number;
   unexcused: number;

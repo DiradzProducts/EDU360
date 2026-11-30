@@ -2,6 +2,7 @@ import datetime
 import json
 import logging
 from typing import Optional, List, Dict, Any
+from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, or_, and_, func
@@ -1712,6 +1713,66 @@ async def request_payroll_revision(
     await db.commit()
     await db.refresh(batch)
     return batch
+
+
+class UpdatePayrollSlipRequest(BaseModel):
+    loss_of_pay_days: Optional[int] = None
+    loss_of_pay_deduction: Optional[float] = None
+    income_tax_tds: Optional[float] = None
+    special_allowance: Optional[float] = None
+    disbursement_status: Optional[str] = None
+
+
+@router.patch("/payroll/slips/{slip_id}", response_model=StaffPayslipResponse, dependencies=[Depends(require_role(["admin", "accounts_coordinator", "super_admin"]))])
+async def update_payroll_slip(
+    slip_id: int,
+    req: UpdatePayrollSlipRequest,
+    db: AsyncSession = Depends(get_db)
+):
+    """Adjust individual staff payslip LOP, TDS, or allowance during audit revision and recalculate batch totals."""
+    slip = (await db.execute(select(StaffPayslip).where(StaffPayslip.id == slip_id))).scalars().first()
+    if not slip:
+        raise HTTPException(status_code=404, detail="Payslip not found")
+
+    batch = (await db.execute(select(PayrollBatch).where(PayrollBatch.id == slip.batch_id))).scalars().first()
+    if not batch:
+        raise HTTPException(status_code=404, detail="Payroll batch not found")
+    if batch.status == "Disbursed":
+        raise HTTPException(status_code=400, detail="Cannot modify slips of an already disbursed batch")
+
+    if req.special_allowance is not None:
+        slip.special_allowance = max(0.0, float(req.special_allowance))
+    if req.income_tax_tds is not None:
+        slip.income_tax_tds = max(0.0, float(req.income_tax_tds))
+    if req.loss_of_pay_days is not None:
+        slip.loss_of_pay_days = max(0, int(req.loss_of_pay_days))
+        if req.loss_of_pay_deduction is None:
+            slip.loss_of_pay_deduction = round((float(slip.basic_salary or 0.0) / 30.0) * slip.loss_of_pay_days, 2)
+    if req.loss_of_pay_deduction is not None:
+        slip.loss_of_pay_deduction = max(0.0, float(req.loss_of_pay_deduction))
+    if req.disbursement_status in ("Pending", "On Hold"):
+        slip.disbursement_status = req.disbursement_status
+
+    slip.gross_earnings = round(float(slip.basic_salary or 0.0) + float(slip.hra_allowance or 0.0) + float(slip.special_allowance or 0.0), 2)
+    slip.total_deductions = round(
+        float(slip.provident_fund or 0.0)
+        + float(slip.professional_tax or 0.0)
+        + float(slip.income_tax_tds or 0.0)
+        + float(slip.loss_of_pay_deduction or 0.0),
+        2,
+    )
+    slip.net_salary = round(max(0.0, slip.gross_earnings - slip.total_deductions), 2)
+
+    await db.flush()
+    all_slips = (await db.execute(select(StaffPayslip).where(StaffPayslip.batch_id == batch.id))).scalars().all()
+    active_slips = [s for s in all_slips if s.disbursement_status != "On Hold"]
+    batch.gross_total = round(sum(float(s.gross_earnings or 0.0) for s in active_slips), 2)
+    batch.total_deductions = round(sum(float(s.total_deductions or 0.0) for s in active_slips), 2)
+    batch.net_payable = round(sum(float(s.net_salary or 0.0) for s in active_slips), 2)
+
+    await db.commit()
+    await db.refresh(slip)
+    return slip
 
 
 @router.post("/payroll/batches/{batch_id}/resubmit", response_model=PayrollBatchResponse, dependencies=[Depends(require_role(["admin", "accounts_coordinator", "super_admin"]))])

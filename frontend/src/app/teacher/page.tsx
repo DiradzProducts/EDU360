@@ -350,6 +350,10 @@ interface HomeworkRosterItem {
 
   max_score: number;
 
+  homework_title?: string;
+
+  subject?: string;
+
   teacher_remarks?: string;
 
   annotations_json?: string;
@@ -414,21 +418,11 @@ export default function TeacherPage() {
 
   const [isLiveConferenceOpen, setIsLiveConferenceOpen] = useState(false);
 
+  const [activePtmVideoSlot, setActivePtmVideoSlot] = useState<PTMSlot | null>(null);
 
 
-  const handleStartTeacherLiveClass = async () => {
 
-    try {
 
-      await api.startLiveRoom('class-8b-mathematics', 'Mrs. Ananya Verma', 'Mathematics', 'Class 8-B', 'Quadratic Equations: Factorization Method');
-
-    } catch {}
-
-    setIsLiveConferenceOpen(true);
-
-    triggerToast('🔴 Live Class Studio Launched! Students in Waiting Lobby auto-admitted.');
-
-  };
 
   const [showPtmSisModal, setShowPtmSisModal] = useState<boolean>(false);
 
@@ -1053,7 +1047,7 @@ export default function TeacherPage() {
     title: '',
     subject: 'Mathematics',
     class_name: 'Class 8-B',
-    due_date: '2026-11-24',
+    due_date: typeof window !== 'undefined' ? new Date().toISOString().split('T')[0] : '2026-11-28',
     due_time: '17:00',
     task_type: 'DAILY_HOMEWORK',
     max_marks: 20,
@@ -1073,6 +1067,44 @@ export default function TeacherPage() {
     topic_covered: 'Linear Equations & Real-World Modeling'
   });
   const [periodRosterStatus, setPeriodRosterStatus] = useState<Record<number, string>>({});
+  const [periodRosterMinutes, setPeriodRosterMinutes] = useState<Record<number, number>>({});
+
+  const SUBJECT_ROOM_META: Record<string, { roomName: string; subject: string; classId: number; periodNo: number; topic: string }> = {
+    'MATH-801': { roomName: 'class-8b-mathematics', subject: 'Mathematics', classId: 1, periodNo: 1, topic: 'Quadratic Equations: Factorization Method' },
+    'PHYS-802': { roomName: 'class-8b-physics', subject: 'Physics', classId: 102, periodNo: 2, topic: 'Optics & Laws of Motion' },
+    'CHEM-803': { roomName: 'class-8b-chemistry', subject: 'Chemistry', classId: 103, periodNo: 4, topic: 'Atomic Structure & Chemical Bonding' },
+    'ENG-804': { roomName: 'class-8b-english', subject: 'English Literature', classId: 104, periodNo: 5, topic: 'Rhetoric & Literary Analysis' },
+    'CS-805': { roomName: 'class-8b-computers', subject: 'Computer Science', classId: 105, periodNo: 6, topic: 'Python & Data Structures' },
+  };
+
+  useEffect(() => {
+    const email = (user?.email || '').toLowerCase();
+    if (!email) return;
+    if (email.includes('raman')) setPeriodForm(prev => ({ ...prev, subject_code: 'PHYS-802', period_no: 2 }));
+    else if (email.includes('s.sen')) setPeriodForm(prev => ({ ...prev, subject_code: 'CHEM-803', period_no: 4 }));
+    else if (email.includes('sunitha')) setPeriodForm(prev => ({ ...prev, subject_code: 'ENG-804', period_no: 5 }));
+    else if (email.includes('neha')) setPeriodForm(prev => ({ ...prev, subject_code: 'CS-805', period_no: 6 }));
+    else if (email.includes('ananya')) setPeriodForm(prev => ({ ...prev, subject_code: 'MATH-801', period_no: 1 }));
+  }, [user?.email]);
+
+  const activeLiveMeta = SUBJECT_ROOM_META[periodForm.subject_code] || SUBJECT_ROOM_META['MATH-801'];
+
+  const handleStartTeacherLiveClass = async () => {
+    try {
+      await api.startLiveRoom(
+        activeLiveMeta.roomName,
+        user?.name || 'Mrs. Ananya Verma',
+        activeLiveMeta.subject,
+        'Class 8-B',
+        activeLiveMeta.topic,
+        periodForm.subject_code,
+        periodForm.period_no,
+        activeLiveMeta.classId
+      );
+    } catch {}
+    setIsLiveConferenceOpen(true);
+    triggerToast(`🔴 Live Class Studio Launched (${activeLiveMeta.subject})! Students in Waiting Lobby auto-admitted.`);
+  };
 
 
 
@@ -1276,6 +1308,49 @@ export default function TeacherPage() {
   const [showScheduleExamModal, setShowScheduleExamModal] = useState<boolean>(false);
   const [showDossierModal, setShowDossierModal] = useState<boolean>(false);
   const [dossierCandidateId, setDossierCandidateId] = useState<number | null>(null);
+  const [teacherExamSchedules, setTeacherExamSchedules] = useState<any[]>([]);
+  const [currentSystemTime, setCurrentSystemTime] = useState<Date>(() => new Date('2026-01-01T08:30:00'));
+
+  useEffect(() => {
+    setCurrentSystemTime(new Date());
+    const t = setInterval(() => setCurrentSystemTime(new Date()), 30000);
+    return () => clearInterval(t);
+  }, []);
+
+  const liveTodayDuty = React.useMemo(() => {
+    if (!teacherExamSchedules || teacherExamSchedules.length === 0) return null;
+    const todayYMD = currentSystemTime.toISOString().split('T')[0];
+    const nowMins = currentSystemTime.getHours() * 60 + currentSystemTime.getMinutes();
+
+    const parseTimeMins = (t?: string): number | null => {
+      if (!t) return null;
+      const m = t.trim().match(/(\d+):(\d+)\s*(AM|PM)?/i);
+      if (!m) return null;
+      let h = parseInt(m[1], 10);
+      const mins = parseInt(m[2], 10);
+      const mer = m[3]?.toUpperCase();
+      if (mer === 'PM' && h < 12) h += 12;
+      if (mer === 'AM' && h === 12) h = 0;
+      return h * 60 + mins;
+    };
+
+    for (const s of teacherExamSchedules) {
+      if (s.session_status === 'CONCLUDED' || s.lifecycle_status === 'CONCLUDED') continue;
+      const cleanDate = (s.exam_date || '').trim();
+      const isToday = cleanDate === todayYMD || cleanDate.toLowerCase().includes('today') || cleanDate.toLowerCase().includes('live');
+      if (!isToday) continue;
+
+      const startMins = parseTimeMins(s.start_time);
+      const endMins = parseTimeMins(s.end_time);
+      if (endMins !== null && nowMins > endMins) continue;
+      if (startMins !== null && nowMins < startMins - 15 && s.session_status !== 'COMMENCED') continue;
+
+      if (s.lifecycle_status === 'LIVE' || s.session_status === 'COMMENCED' || s.session_status === 'SCHEDULED') {
+        return s;
+      }
+    }
+    return null;
+  }, [teacherExamSchedules, currentSystemTime]);
 
   const [newExamTitle, setNewExamTitle] = useState<string>('Term 1 CBT Essay: Analytical & Creative Writing');
 
@@ -1514,7 +1589,8 @@ export default function TeacherPage() {
 
 
   const handleRunAiBatchEvaluation = async () => {
-
+    setActiveTab('exams_gradebook');
+    setExamSubTab('marks_ledger');
     setIsAiEvaluatingPapers(true);
 
     triggerToast('⚡ Gemini Vision AI analyzing student descriptive answer sheets against answer key...');
@@ -1554,43 +1630,31 @@ export default function TeacherPage() {
 
 
   const handleRunAiSingleEvaluation = async (subId: number) => {
-
     setEvaluatingSubmissionId(subId);
-
     await new Promise(r => setTimeout(r, 800));
-
+    let updatedSub: ExamSubmissionItem | null = null;
     setExamSubmissionsList(prev => prev.map(sub => {
-
       if (sub.id === subId) {
-
         const total = sub.marks_obtained !== null && sub.marks_obtained !== undefined ? sub.marks_obtained : 52;
-
         const pct = Math.round((total / 100) * 100);
-
-        return {
-
+        updatedSub = {
           ...sub,
-
           marks_obtained: total,
-
           percentage: pct,
-
           weak_concept: pct <= 70 ? 'Quadratic Factorization: Bracket Sign Rule' : 'Mastery Achieved',
-
           teacher_feedback: pct <= 70 ? 'Step 2 sign error identified by AI model.' : 'Strong analytical steps.'
-
         };
-
+        return updatedSub;
       }
-
       return sub;
-
     }));
-
     setEvaluatingSubmissionId(null);
-
     triggerToast('✓ AI Evaluation completed for submission!');
-
+    if (updatedSub) {
+      setActiveTab('exams_gradebook');
+      setExamSubTab('marks_ledger');
+      handleOpenEvaluationStudio(updatedSub, false);
+    }
   };
 
 
@@ -1725,7 +1789,7 @@ export default function TeacherPage() {
 
     setEditingExamSubmission(sub);
 
-    const isAlreadyGraded = (sub.marks_obtained !== null && sub.marks_obtained !== undefined) || sub.status === 'verified' || sub.status === 'graded';
+    const isAlreadyGraded = sub.status === 'verified' || sub.status === 'graded';
 
     setStudioReadOnly(readOnly || isAlreadyGraded);
 
@@ -1891,14 +1955,18 @@ export default function TeacherPage() {
 
   const [showPermissionModal, setShowPermissionModal] = useState(false);
 
-  const [newPermType, setNewPermType] = useState('Shift Adjustment / Late Arrival');
+  const [newPermType, setNewPermType] = useState('Casual Leave (CL)');
 
   const [newPermShift, setNewPermShift] = useState('Morning Shift (08:30 AM - 12:30 PM)');
 
   const [permDate, setPermDate] = useState('');
 
+  const [permToDate, setPermToDate] = useState('');
+
   useEffect(() => {
-    setPermDate((prev) => prev || new Date().toISOString().split('T')[0]);
+    const todayIso = new Date().toISOString().split('T')[0];
+    setPermDate((prev) => prev || todayIso);
+    setPermToDate((prev) => prev || todayIso);
   }, []);
 
   const [permStartTime, setPermStartTime] = useState('11:30');
@@ -2707,7 +2775,11 @@ export default function TeacherPage() {
 
           payslipRes,
 
-          subsRes
+          subsRes,
+
+          examSchedsRes,
+
+          hwSubsRes
 
         ] = await Promise.all([
 
@@ -2745,13 +2817,57 @@ export default function TeacherPage() {
 
           api.getMyPayslip(2),
 
-          api.getSubstitutions()
+          api.getSubstitutions(),
+
+          api.getExamSchedules().catch(() => []),
+
+          api.getTeacherHomeworkSubmissions().catch(() => [])
 
         ]);
 
 
 
         setAttendance(attRes);
+        if (Array.isArray(examSchedsRes)) setTeacherExamSchedules(examSchedsRes);
+        if (Array.isArray(hwSubsRes) && hwSubsRes.length > 0) {
+          const mappedHwSubs: HomeworkRosterItem[] = hwSubsRes.map((s: any) => {
+            const rawStatus = (s.status || '').toLowerCase();
+            const uiStatus: 'Submitted' | 'Graded' | 'Missing' =
+              rawStatus === 'graded' ? 'Graded' : rawStatus === 'submitted' ? 'Submitted' : 'Missing';
+            const rawFile = s.original_file_url || '';
+            const cleanFileName = rawFile ? rawFile.split('/').pop() || rawFile : 'No document uploaded';
+            return {
+              id: s.id,
+              roll_no: s.roll_no || String(s.student_id || 1).padStart(2, '0'),
+              name: s.student_name || `Student #${s.student_id}`,
+              admission_id: s.admission_no || `ADM-2026-${String(s.student_id || 1).padStart(4, '0')}`,
+              status: uiStatus,
+              submission_time: s.submitted_at ? new Date(s.submitted_at).toLocaleString() : 'Pending Upload',
+              file_name: cleanFileName,
+              file_size: rawFile ? 'Uploaded File' : '0 KB',
+              score: s.marks_obtained !== null && s.marks_obtained !== undefined ? Number(s.marks_obtained) : undefined,
+              max_score: Number(s.max_marks) || 20,
+              homework_title: s.homework_title || `Homework #${s.homework_id}`,
+              subject: s.subject || 'Mathematics',
+              teacher_remarks: s.teacher_remarks || '',
+              annotations_json: s.annotations_json || '',
+              submission_data: {
+                id: s.id,
+                homework_id: s.homework_id,
+                student_id: s.student_id,
+                student_name: s.student_name || `Student #${s.student_id}`,
+                original_file_url: rawFile,
+                annotated_file_url: s.annotated_file_url || rawFile,
+                annotations_json: s.annotations_json || '',
+                marks_obtained: s.marks_obtained ?? undefined,
+                teacher_remarks: s.teacher_remarks || '',
+                status: rawStatus || 'submitted',
+                submitted_at: s.submitted_at || new Date().toISOString(),
+              },
+            };
+          });
+          setHomeworkList(mappedHwSubs);
+        }
 
         setSubmission(subRes);
 
@@ -3287,15 +3403,31 @@ export default function TeacherPage() {
 
     const activeClassId = selectedClassFilter === 'Class 9-A' ? 2 : selectedClassFilter === 'Class 9-B' ? 3 : 1;
 
-    await api.simulateJoin(activeClassId, studentId, minutesElapsed);
+    await api.simulateJoin(activeClassId, studentId, minutesElapsed, {
+      subject_code: periodForm.subject_code,
+      class_name: periodForm.class_name,
+      section: periodForm.section,
+      period_no: periodForm.period_no,
+    });
 
-    const updated = await api.getAttendanceRoster(activeClassId);
+    const [updated, updatedStudents] = await Promise.all([
+      api.getAttendanceRoster(activeClassId),
+      api.getTeacherStudents(),
+    ]);
 
     setAttendance(updated);
+    if (Array.isArray(updatedStudents)) setStudents(updatedStudents);
 
-    const ruleText = minutesElapsed <= 10.0 ? 'PRESENT (within 10m)' : 'LATE (exceeded 10m threshold)';
+    const ruleText =
+      minutesElapsed <= 10.0
+        ? 'PRESENT (≤10m)'
+        : minutesElapsed <= 15.0
+          ? 'LATE (10–15m)'
+          : minutesElapsed <= 20.0
+            ? 'PENDING GATEKEEPER (15–20m)'
+            : 'ABSENT (>20m locked)';
 
-    triggerToast(`10-Minute Engine evaluated Student #${studentId}: Auto-marked ${ruleText}`);
+    triggerToast(`4-Tier Engine (${periodForm.subject_code} P${periodForm.period_no}): Student #${studentId} → ${ruleText}`);
 
   };
 
@@ -3305,25 +3437,91 @@ export default function TeacherPage() {
 
     const activeClassId = selectedClassFilter === 'Class 9-A' ? 2 : selectedClassFilter === 'Class 9-B' ? 3 : 1;
 
-    await api.overrideAttendance(activeClassId, recordId, status);
+    await api.overrideAttendance(activeClassId, recordId, status, {
+      subject_code: periodForm.subject_code,
+      class_name: periodForm.class_name,
+      section: periodForm.section,
+      period_no: periodForm.period_no,
+    });
 
-    const updated = await api.getAttendanceRoster(activeClassId);
+    const [updated, updatedStudents] = await Promise.all([
+      api.getAttendanceRoster(activeClassId),
+      api.getTeacherStudents(),
+    ]);
 
     setAttendance(updated);
+    if (Array.isArray(updatedStudents)) setStudents(updatedStudents);
 
-    triggerToast(`Teacher override saved: Record #${recordId} set to ${status}`);
+    triggerToast(`SIS Updated (${periodForm.subject_code} P${periodForm.period_no}): Record #${recordId} set to ${status}`);
 
   };
 
+  const getPeriodModalStudents = () => {
+    const active = students.filter(s => (s as { status?: string }).status !== 'Withdrawn');
+    if (selectedClassFilter === 'ALL') return active;
+    const filterNormalized = selectedClassFilter.replace('Class ', '').trim();
+    return active.filter(
+      s => (s.class_name || '').includes(filterNormalized) || s.class_name === selectedClassFilter
+    );
+  };
+
+  const openPeriodRollCallFromLiveClass = () => {
+    if (selectedClassFilter !== 'ALL') {
+      const normalized = selectedClassFilter.replace('Class ', '').trim();
+      const [gradePart, secPart] = normalized.split('-');
+      if (gradePart && secPart) {
+        setPeriodForm(prev => ({
+          ...prev,
+          class_name: `Class ${gradePart}`,
+          section: secPart
+        }));
+      }
+    }
+    const targetRoster = getPeriodModalStudents();
+    const nextStatus: Record<number, string> = {};
+    const nextMinutes: Record<number, number> = {};
+    targetRoster.forEach(st => {
+      const liveRec = attendance.find(a => a.student_id === st.id);
+      if (st.is_on_leave) {
+        nextStatus[st.id] = 'Excused';
+        nextMinutes[st.id] = 0;
+      } else if (liveRec) {
+        nextStatus[st.id] = liveRec.status;
+        nextMinutes[st.id] = Number(liveRec.minutes_late || (liveRec.status === 'Late' ? 12.0 : 0.0));
+      } else {
+        nextStatus[st.id] = periodRosterStatus[st.id] || 'Present';
+        nextMinutes[st.id] = periodRosterMinutes[st.id] ?? (nextStatus[st.id] === 'Late' ? 12.0 : 0.0);
+      }
+    });
+    setPeriodRosterStatus(nextStatus);
+    setPeriodRosterMinutes(nextMinutes);
+    setShowPeriodAttendanceModal(true);
+  };
+
   const handleSubmitPeriodAttendance = async () => {
+    const targetRoster = getPeriodModalStudents();
+    if (targetRoster.length === 0) {
+      triggerToast(`No active students found in ${selectedClassFilter} to record attendance.`);
+      return;
+    }
     setPeriodAttendanceLoading(true);
     try {
-      const records = students.map(s => ({
-        student_id: s.id,
-        status: periodRosterStatus[s.id] || (s.is_on_leave ? 'Excused' : 'Present'),
-        elapsed_minutes: periodRosterStatus[s.id] === 'Late' ? 12.0 : 0.0,
-        note: `Period ${periodForm.period_no} attendance recorded by homeroom faculty.`
-      }));
+      const records = targetRoster.map(s => {
+        const chosenStatus = periodRosterStatus[s.id] || (s.is_on_leave ? 'Excused' : 'Present');
+        const liveRec = attendance.find(a => a.student_id === s.id);
+        const elapsed =
+          chosenStatus === 'Late'
+            ? (periodRosterMinutes[s.id] ?? liveRec?.minutes_late ?? 12.0)
+            : chosenStatus === 'Present'
+              ? (periodRosterMinutes[s.id] ?? liveRec?.minutes_late ?? 0.0)
+              : 0.0;
+        return {
+          student_id: s.id,
+          status: chosenStatus,
+          elapsed_minutes: elapsed,
+          note: `Period ${periodForm.period_no} attendance synced from Live Class 10m engine.`
+        };
+      });
       const payload = {
         ...periodForm,
         records
@@ -3582,6 +3780,11 @@ export default function TeacherPage() {
 
 
 
+    const isShift =
+      newPermType.toLowerCase().includes('shift') ||
+      newPermType.toLowerCase().includes('half-day') ||
+      newPermType.toLowerCase().includes('short');
+
     const formattedTimeWindow = `${formatTime12h(permStartTime)} - ${formatTime12h(permEndTime)}`;
 
     const effectiveWindow = `${formattedDate}, ${formattedTimeWindow}`;
@@ -3592,23 +3795,37 @@ export default function TeacherPage() {
 
       : 'No teaching periods affected (Free / Prep Period)';
 
-
+    const startMs = permDate ? new Date(permDate).getTime() : Date.now();
+    const endMs = (permToDate || permDate) ? new Date(permToDate || permDate).getTime() : startMs;
+    const computedLeaveDays = Math.max(1, Math.round((endMs - startMs) / (1000 * 60 * 60 * 24)) + 1);
 
     await api.applyTeacherPermission({
 
       type: newPermType,
 
-      date: effectiveWindow,
+      leave_category: newPermType,
 
-      shift: newPermShift,
+      date: isShift ? effectiveWindow : permDate,
 
-      affected_periods: periodsString,
+      to_date: isShift ? permDate : (permToDate || permDate),
 
-      suggested_substitute: newPermSubstitute,
+      total_days: isShift ? 1 : computedLeaveDays,
+
+      shift: isShift ? newPermShift : 'Full Day',
+
+      affected_periods: isShift ? periodsString : 'Full Day(s) — Academic Coordinator Coverage',
+
+      suggested_substitute: isShift ? newPermSubstitute : 'Auto-assign by Academic Coordinator',
 
       reason: newPermReason
 
     });
+
+    try {
+      const bc = new BroadcastChannel('edu360_global_notifications');
+      bc.postMessage({ type: 'STAFF_PERMISSION_REQUEST', teacher_name: user?.name || 'Mrs. Ananya Verma' });
+      bc.close();
+    } catch {}
 
 
 
@@ -3936,6 +4153,12 @@ export default function TeacherPage() {
       };
 
       await api.createHomework(payload);
+
+      try {
+        const bc = new BroadcastChannel('edu360_global_notifications');
+        bc.postMessage({ type: 'HOMEWORK_ASSIGNED', class_name: payload.class_name, title: payload.title });
+        bc.close();
+      } catch {}
 
       triggerToast(`✓ Homework "${newHwForm.title}" assigned successfully to ${newHwForm.class_name}! Synced with Student & Parent portals.`);
       setShowAssignHomeworkModal(false);
@@ -4697,9 +4920,19 @@ export default function TeacherPage() {
                       Mrs. Ananya Verma &bull; Class 8-B
                     </span>
                     {pendingExamEvaluationsCount > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-700 animate-pulse">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('exams_gradebook');
+                          setExamSubTab('marks_ledger');
+                          setMobileDrawerOpen(false);
+                          if (examsList.length === 0) loadExams();
+                        }}
+                        className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-700 animate-pulse hover:bg-amber-200 transition-colors cursor-pointer"
+                        title="Open Evaluation Ledger"
+                      >
                         {pendingExamEvaluationsCount} to grade
-                      </span>
+                      </button>
                     )}
                   </div>
 
@@ -5186,7 +5419,9 @@ export default function TeacherPage() {
                         <Video className="h-3 w-3 shrink-0 text-violet-500" />
                         <span className="truncate">Live Invigilation</span>
                       </div>
-                      <span className="h-2 w-2 rounded-full bg-rose-500 animate-pulse shrink-0"></span>
+                      {liveTodayDuty && (
+                        <span className="h-2 w-2 rounded-full bg-rose-500 animate-pulse shrink-0"></span>
+                      )}
                     </button>
 
                   </div>
@@ -5775,7 +6010,8 @@ export default function TeacherPage() {
 
           <div className="space-y-6">
 
-            {/* 🔴 LIVE INVIGILATION DUTY HERO BANNER (Point 3 - Real-Time Cockpit Access) */}
+            {/* 🔴 LIVE INVIGILATION DUTY HERO BANNER (Dynamic: ONLY visible during scheduled active exam window) */}
+            {liveTodayDuty && (
             <div className="rounded-2xl border border-violet-500/40 bg-slate-950 dark:bg-[#070B14] p-5 shadow-lg text-white relative overflow-hidden flex flex-col md:flex-row items-center justify-between gap-4">
               <div className="flex items-center gap-4">
                 <div className="h-12 w-12 rounded-2xl bg-violet-600/30 border border-violet-400 flex items-center justify-center text-violet-300 shadow-md shrink-0">
@@ -5784,13 +6020,13 @@ export default function TeacherPage() {
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
                     <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-rose-600 text-white shadow-xs animate-pulse">
-                      🔴 Live Invigilation Duty Active
+                      {liveTodayDuty.session_status === 'COMMENCED' ? '🔴 Live Invigilation In Progress' : '🕒 Upcoming Exam Duty Ready'}
                     </span>
-                    <span className="text-xs font-mono text-violet-300">Class 8-B • Term 1 Assessment</span>
+                    <span className="text-xs font-mono text-violet-300">{liveTodayDuty.class_name || 'Class 8-B'} • {liveTodayDuty.series_name || 'Assessment'}</span>
                   </div>
-                  <h3 className="text-base font-black text-white">Class 8-B Mathematics Term 1 Examination</h3>
+                  <h3 className="text-base font-black text-white">{liveTodayDuty.subject}: {liveTodayDuty.title}</h3>
                   <p className="text-xs text-slate-300">
-                    40 Enrolled Candidates • Chief Invigilator Studio • Real-Time AI Proctor Surveillance Matrix
+                    {liveTodayDuty.start_time} – {liveTodayDuty.end_time} • {liveTodayDuty.hall_name || 'Virtual Room Alpha'} • Real-Time AI Proctor Surveillance Matrix
                   </p>
                 </div>
               </div>
@@ -5807,6 +6043,7 @@ export default function TeacherPage() {
                 </button>
               </div>
             </div>
+            )}
 
             {/* EXECUTIVE TEACHER GREETING & OPERATIONAL CONTEXT BANNER */}
 
@@ -6498,7 +6735,8 @@ export default function TeacherPage() {
 
 
 
-                    {/* Priority Task: Official Exam Invigilation Duty */}
+                    {/* Priority Task: Official Exam Invigilation Duty (Dynamic) */}
+                    {liveTodayDuty && (
                     <div className="p-3.5 rounded-xl bg-violet-50/90 dark:bg-violet-950/40 border-2 border-violet-500/60 space-y-2 shadow-xs animate-in fade-in">
                       <div className="flex items-center justify-between">
                         <span className="text-[10px] font-black uppercase tracking-wider text-violet-700 dark:text-violet-300 flex items-center gap-1.5">
@@ -6506,14 +6744,14 @@ export default function TeacherPage() {
                           <span>Official Invigilation Duty</span>
                         </span>
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-violet-200/80 dark:bg-violet-900 text-violet-900 dark:text-violet-200">
-                          Class 8-B
+                          {liveTodayDuty.class_name || 'Class 8-B'}
                         </span>
                       </div>
                       <p className="text-xs text-slate-900 dark:text-white font-black">
-                        Mathematics Midterm Examination &bull; Virtual Room Alpha
+                        {liveTodayDuty.title} &bull; {liveTodayDuty.hall_name || 'Virtual Room Alpha'}
                       </p>
                       <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                        Scheduled by Exam Coordinator. Candidate Hall Tickets issued. Launch Live Room to verify admit passes &amp; monitor YOLO edge proctoring.
+                        {liveTodayDuty.start_time} – {liveTodayDuty.end_time}. Launch Live Room to verify admit passes &amp; monitor YOLO edge proctoring.
                       </p>
                       <button
                         type="button"
@@ -6527,6 +6765,7 @@ export default function TeacherPage() {
                         <span>Launch Live Proctor Classroom &nearr;</span>
                       </button>
                     </div>
+                    )}
 
                     {/* Task Item 1: Homework */}
 
@@ -7250,7 +7489,34 @@ export default function TeacherPage() {
 
 
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+
+                  <select
+                    value={periodForm.subject_code}
+                    onChange={(e) => setPeriodForm(prev => ({ ...prev, subject_code: e.target.value }))}
+                    className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-bold text-slate-800 dark:text-slate-200"
+                    title="Active Subject for Live Class & SIS Sync"
+                  >
+                    <option value="MATH-801">MATH-801 (Mathematics)</option>
+                    <option value="PHYS-802">PHYS-802 (Physics)</option>
+                    <option value="CHEM-803">CHEM-803 (Chemistry)</option>
+                    <option value="ENG-804">ENG-804 (English)</option>
+                    <option value="CS-805">CS-805 (Computer Science)</option>
+                  </select>
+
+                  <select
+                    value={periodForm.period_no}
+                    onChange={(e) => setPeriodForm(prev => ({ ...prev, period_no: Number(e.target.value) }))}
+                    className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-bold text-slate-800 dark:text-slate-200"
+                    title="Period Number for Live Class & SIS Sync"
+                  >
+                    <option value={1}>Period 1</option>
+                    <option value={2}>Period 2</option>
+                    <option value={3}>Period 3</option>
+                    <option value={4}>Period 4</option>
+                    <option value={5}>Period 5</option>
+                    <option value={6}>Period 6</option>
+                  </select>
 
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 px-3 py-1 text-xs font-bold">
 
@@ -7259,6 +7525,15 @@ export default function TeacherPage() {
                     Recording in Cloud HD
 
                   </span>
+
+                  <button
+                    type="button"
+                    onClick={openPeriodRollCallFromLiveClass}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-1.5 text-xs font-bold shadow-sm transition-all cursor-pointer"
+                  >
+                    <Clock className="h-3.5 w-3.5" />
+                    <span>Finalize &amp; Dispatch Period Register</span>
+                  </button>
 
                 </div>
 
@@ -7364,9 +7639,32 @@ export default function TeacherPage() {
 
                     records={attendance}
 
-                    onSimulateJoin={handleSimulateJoin}
-
                     onOverride={handleOverrideAttendance}
+
+                    onRefresh={async () => {
+                      const activeClassId = selectedClassFilter === 'Class 9-A' ? 2 : selectedClassFilter === 'Class 9-B' ? 3 : 1;
+                      const updatedAtt = await api.getAttendanceRoster(activeClassId);
+                      if (Array.isArray(updatedAtt)) setAttendance(updatedAtt);
+                      triggerToast('Refreshed Live Class attendance roster.');
+                    }}
+
+                    onAutoLock={async () => {
+                      const activeClassId = selectedClassFilter === 'Class 9-A' ? 2 : selectedClassFilter === 'Class 9-B' ? 3 : 1;
+                      const res = await api.autoLockLiveClassAttendance(activeClassId, {
+                        subject_code: periodForm.subject_code,
+                        class_name: periodForm.class_name,
+                        section: periodForm.section,
+                        period_no: periodForm.period_no,
+                        time_slot: periodForm.time_slot,
+                      });
+                      const [updatedAtt, updatedStudents] = await Promise.all([
+                        api.getAttendanceRoster(activeClassId),
+                        api.getTeacherStudents(),
+                      ]);
+                      if (Array.isArray(updatedAtt)) setAttendance(updatedAtt);
+                      if (Array.isArray(updatedStudents)) setStudents(updatedStudents);
+                      triggerToast(res.message || 'Live class auto-locked at T0+20m & synced to SIS!');
+                    }}
 
                   />
 
@@ -13615,7 +13913,7 @@ export default function TeacherPage() {
 
                       last_lesson_title: 'Integers & Number Line Operations',
 
-                      next_milestone_date: '31 Oct 2026 (Unit Test 2)'
+                      next_milestone_date: `${new Date(Date.now() + 14 * 86400000).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })} (Unit Test 2)`
 
                     },
 
@@ -13997,14 +14295,15 @@ export default function TeacherPage() {
 
                     </div>
 
-                    {/* Period Attendance Trigger */}
+                    {/* Shortcut to Live Class Studio where Period Roll Call + 10m Engine live */}
                     <button
                       type="button"
-                      onClick={() => setShowPeriodAttendanceModal(true)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-xs font-bold shadow-md shadow-blue-500/20 transition-all cursor-pointer"
+                      onClick={() => setActiveTab('live_class')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 text-xs font-bold transition-all cursor-pointer"
+                      title="Period Roll Call & 10-Minute Auto-Attendance run inside Live Class Studio"
                     >
-                      <Clock className="h-3.5 w-3.5" />
-                      <span>Take Period Roll Call</span>
+                      <Video className="h-3.5 w-3.5" />
+                      <span>Live Class Roll Call →</span>
                     </button>
 
                   </div>
@@ -15923,7 +16222,7 @@ export default function TeacherPage() {
 
                     <span className="text-xs font-bold text-blue-900 dark:text-blue-200">
 
-                      Friday, 24 Oct 2026
+                      {ptmConfig?.event_date || new Date().toLocaleDateString('en-GB', { weekday: 'long', day: '2-digit', month: 'short', year: 'numeric' })}
 
                     </span>
 
@@ -16090,7 +16389,7 @@ export default function TeacherPage() {
 
                           </span>
 
-                          <span className="text-xs text-indigo-300 font-medium">Strict 10-Minute Sliding Slots</span>
+                          <span className="text-xs text-indigo-300 font-medium">Strict {ptmConfig?.slot_duration_mins || 10}-Minute Sliding Slots</span>
 
                         </div>
 
@@ -16102,7 +16401,7 @@ export default function TeacherPage() {
 
                         <p className="text-xs text-indigo-200/90 mt-0.5">
 
-                          Friday, <strong>24 Oct 2026</strong> &bull; School Hours: <strong>09:00 AM – 03:30 PM</strong> &bull; 2-Minute Grace Interval &bull; Max 1 Parent Per Window
+                          <strong>{ptmConfig?.event_date || new Date().toLocaleDateString('en-GB', { weekday: 'long', day: '2-digit', month: 'short', year: 'numeric' })}</strong> &bull; School Hours: <strong>{ptmConfig?.school_start_time || '09:00 AM'} – {ptmConfig?.school_end_time || '03:30 PM'}</strong> &bull; 2-Minute Grace Interval &bull; Max 1 Parent Per Window
 
                         </p>
 
@@ -16596,34 +16895,20 @@ export default function TeacherPage() {
 
                                     {/* Actions */}
 
-                                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                                    <td className="py-3 px-3 text-right">
 
-                                      <div className="flex items-center justify-end gap-1.5">
+                                      <div className="flex flex-wrap items-center justify-end gap-1.5">
 
-                                        {slot.meeting_url && (
-
-                                          <a
-
-                                            href={slot.meeting_url}
-
-                                            target="_blank"
-
-                                            rel="noreferrer"
-
-                                            className="inline-flex items-center gap-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1.5 text-xs font-bold transition-all shadow-2xs cursor-pointer"
-
-                                            title="Join Scheduled Google Meet"
-
+                                        {slot.status === 'BOOKED' && (
+                                          <button
+                                            type="button"
+                                            onClick={() => setActivePtmVideoSlot(slot)}
+                                            className="inline-flex items-center gap-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-2 py-1 text-[11px] font-bold transition-all shadow-2xs cursor-pointer whitespace-nowrap"
+                                            title="Join In-App LiveKit PTM Conference"
                                           >
-
-                                            <Video className="h-3.5 w-3.5" />
-
-                                            <span>Join Meet</span>
-
-                                            <ExternalLink className="h-2.5 w-2.5 opacity-70" />
-
-                                          </a>
-
+                                            <Video className="h-3 w-3" />
+                                            <span>Join LiveKit PTM</span>
+                                          </button>
                                         )}
 
                                         <button
@@ -16632,7 +16917,7 @@ export default function TeacherPage() {
 
                                           onClick={() => handleOpenPtmStudentSis(slot)}
 
-                                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 text-slate-700 dark:text-slate-300 px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+                                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 text-slate-700 dark:text-slate-300 px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
 
                                           title="Inspect Complete Student SIS 360 Profile & Academics"
 
@@ -16640,7 +16925,7 @@ export default function TeacherPage() {
 
                                           <Eye className="h-3 w-3 text-indigo-500" />
 
-                                          <span className="hidden sm:inline font-bold">Profile</span>
+                                          <span className="font-bold">Profile</span>
 
                                         </button>
 
@@ -16650,7 +16935,7 @@ export default function TeacherPage() {
 
                                           onClick={() => handleOpenCancelPtmModal(slot)}
 
-                                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-300 px-2.5 py-1.5 text-xs font-bold transition-all cursor-pointer shadow-xs active:scale-95"
+                                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-300 px-2 py-1 text-[11px] font-bold transition-all cursor-pointer shadow-xs active:scale-95 whitespace-nowrap"
 
                                           title="Cancel or Reschedule this PTM Conference"
 
@@ -16658,7 +16943,7 @@ export default function TeacherPage() {
 
                                           <X className="h-3 w-3 text-rose-600 dark:text-rose-400" />
 
-                                          <span className="hidden sm:inline">Cancel Slot</span>
+                                          <span>Cancel Slot</span>
 
                                         </button>
 
@@ -19532,7 +19817,7 @@ export default function TeacherPage() {
 
                     </span>
 
-                    <span className="text-xs text-slate-400 font-mono">Oct 2026 Pay Cycle</span>
+                    <span className="text-xs text-slate-400 font-mono">{new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' })} Pay Cycle</span>
 
                   </div>
 
@@ -19716,7 +20001,7 @@ export default function TeacherPage() {
 
                       <p className="text-xs text-slate-500 mt-0.5">
 
-                        Affiliated to CBSE, New Delhi (Affiliation No: 2130048) · Pay Slip for October 2026
+                        Affiliated to CBSE, New Delhi (Affiliation No: 2130048) · Pay Slip for {new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
 
                       </p>
 
@@ -20169,11 +20454,15 @@ export default function TeacherPage() {
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 scrollbar-thin">
 
               <HomeworkCanvas
-
                 submission={activeSpeedGraderItem.submission_data}
-
+                studentName={activeSpeedGraderItem.name}
+                rollNo={activeSpeedGraderItem.roll_no}
+                admissionId={activeSpeedGraderItem.admission_id}
+                homeworkTitle={activeSpeedGraderItem.homework_title}
+                subjectName={activeSpeedGraderItem.subject}
+                fileName={activeSpeedGraderItem.file_name}
+                maxMarks={activeSpeedGraderItem.max_score}
                 onSave={handleSaveSpeedGrading}
-
               />
 
             </div>
@@ -20556,31 +20845,101 @@ export default function TeacherPage() {
 
               <div>
 
-                <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1.5">
-
-                  Permission Nature / Request Category *
-
-                </label>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Permission Nature / Request Category *
+                  </label>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                    (newPermType.toLowerCase().includes('shift') || newPermType.toLowerCase().includes('half-day') || newPermType.toLowerCase().includes('short'))
+                      ? 'bg-violet-100 text-violet-700 dark:bg-violet-950 dark:text-violet-300'
+                      : 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300'
+                  }`}>
+                    {(newPermType.toLowerCase().includes('shift') || newPermType.toLowerCase().includes('half-day') || newPermType.toLowerCase().includes('short'))
+                      ? 'Slot Permission Mode'
+                      : 'Leave Date-Range Mode'}
+                  </span>
+                </div>
 
                 <select
                   value={newPermType}
                   onChange={(e) => setNewPermType(e.target.value)}
                   className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
                 >
-                  <option value="Casual Leave (CL)">Casual Leave (CL) — Paid Routine Leave</option>
-                  <option value="Medical / Sick Leave (SL)">Medical / Sick Leave (SL) — Paid Health Leave</option>
-                  <option value="On-Duty (OD)">On-Duty (OD) — Official School Movement (No Quota Cut)</option>
-                  <option value="Unpaid Leave (LOP)">Unpaid Leave (LOP) — Loss of Pay Deduction</option>
-                  <option value="Emergency Half-Day Permission">Emergency Half-Day Permission</option>
-                  <option value="Shift Adjustment / Late Arrival">Shift Adjustment / Late Arrival (1-2 Hours)</option>
+                  <option value="Casual Leave (CL)">Casual Leave (CL) — Date Range (Paid Routine Leave)</option>
+                  <option value="Medical / Sick Leave (SL)">Medical / Sick Leave (SL) — Date Range (Paid Health Leave)</option>
+                  <option value="On-Duty (OD)">On-Duty (OD) — Date Range (Official School Movement)</option>
+                  <option value="Unpaid Leave (LOP)">Unpaid Leave (LOP) — Date Range (Loss of Pay)</option>
+                  <option value="Emergency Half-Day Permission">Slot Permission — Emergency Half-Day</option>
+                  <option value="Shift Adjustment / Late Arrival">Slot Permission — Shift Adjustment / Late Arrival (1-2 Hours)</option>
                 </select>
 
               </div>
 
 
 
-              {/* Dynamic Shift & Custom Slots */}
+              {/* Dynamic Shift & Custom Slots (Only for Shift / Half-Day Permissions) OR Date Range (for Leaves) */}
+              {(() => {
+                const isShiftMode =
+                  newPermType.toLowerCase().includes('shift') ||
+                  newPermType.toLowerCase().includes('half-day') ||
+                  newPermType.toLowerCase().includes('short');
 
+                if (!isShiftMode) {
+                  const sMs = permDate ? new Date(permDate).getTime() : Date.now();
+                  const eMs = (permToDate || permDate) ? new Date(permToDate || permDate).getTime() : sMs;
+                  const daysCount = Math.max(1, Math.round((eMs - sMs) / (1000 * 60 * 60 * 24)) + 1);
+                  return (
+                    <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-slate-700 dark:text-slate-300">Leave Date Range *</span>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300">
+                          {daysCount} {daysCount === 1 ? 'Day' : 'Days'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">
+                            From Date *
+                          </label>
+                          <input
+                            type="date"
+                            value={permDate}
+                            onChange={(e) => {
+                              setPermDate(e.target.value);
+                              if (!permToDate || e.target.value > permToDate) {
+                                setPermToDate(e.target.value);
+                              }
+                            }}
+                            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            required
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">
+                            To Date *
+                          </label>
+                          <input
+                            type="date"
+                            min={permDate}
+                            value={permToDate || permDate}
+                            onChange={(e) => setPermToDate(e.target.value)}
+                            className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            required
+                          />
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[11px] text-blue-600 dark:text-blue-400 font-medium">
+                        <Calendar className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          Leave Window: <strong>{permDate}</strong> to <strong>{permToDate || permDate}</strong> ({daysCount} {daysCount === 1 ? 'day' : 'days'})
+                        </span>
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <>
               <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 space-y-3">
 
                 <div>
@@ -20614,8 +20973,6 @@ export default function TeacherPage() {
                     <option value="Period 1-2 (08:30 AM - 10:15 AM)">Period 1-2 (08:30 AM - 10:15 AM)</option>
 
                     <option value="Period 4-5 (11:15 AM - 01:00 PM)">Period 4-5 (11:15 AM - 01:00 PM)</option>
-
-                    <option value="Full Day (08:30 AM - 04:30 PM)">Full Day (08:30 AM - 04:30 PM)</option>
 
                     <option value="Custom Time Slot">Custom Time Slot (Flexible / Non-Standard)</option>
 
@@ -20935,6 +21292,9 @@ export default function TeacherPage() {
                 </p>
 
               </div>
+                  </>
+                );
+              })()}
 
 
 
@@ -21944,7 +22304,7 @@ export default function TeacherPage() {
 
                 <span className="text-[10px] text-slate-400 block font-semibold uppercase">Pay Cycle</span>
 
-                <span className="font-bold text-slate-800 dark:text-slate-200">{'Oct 2026'}</span>
+                <span className="font-bold text-slate-800 dark:text-slate-200">{new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' })}</span>
 
               </div>
 
@@ -21998,7 +22358,7 @@ export default function TeacherPage() {
 
                     teacher_name: myPayslip?.staff_name || "Mrs. Ananya Verma",
 
-                    month: "Oct 2026",
+                    month: new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
 
                     reason: inquiryCategory,
 
@@ -22429,11 +22789,13 @@ export default function TeacherPage() {
 
             <div className="flex-1 overflow-y-auto space-y-2 max-h-[45vh] pr-1">
               <div className="flex items-center justify-between text-[11px] font-bold text-slate-400 px-1">
-                <span>Student Roster ({students.length})</span>
+                <span>
+                  Student Roster ({getPeriodModalStudents().length}) &bull; {selectedClassFilter === 'ALL' ? 'All Classes' : selectedClassFilter}
+                </span>
                 <span>Select Punctuality Status</span>
               </div>
               <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
-                {students.map((st) => {
+                {getPeriodModalStudents().map((st) => {
                   const currentStat = periodRosterStatus[st.id] || (st.is_on_leave ? 'Excused' : 'Present');
                   return (
                     <div key={st.id} className="flex items-center justify-between p-2.5 bg-slate-50/50 dark:bg-slate-800/30 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs">
@@ -22852,7 +23214,7 @@ export default function TeacherPage() {
 
           try {
 
-            await api.endLiveRoom('class-8b-mathematics');
+            await api.endLiveRoom(activeLiveMeta.roomName);
 
           } catch {}
 
@@ -22860,16 +23222,37 @@ export default function TeacherPage() {
 
         }}
 
-        roomName="class-8b-mathematics"
+        roomName={activeLiveMeta.roomName}
 
-        roomTitle="Class 8-B Mathematics • Live Studio"
+        roomTitle={`Class 8-B ${activeLiveMeta.subject} • Live Studio`}
 
-        userName="Mrs. Ananya Verma"
+        userName={user?.name || "Mrs. Ananya Verma"}
 
         userRole="TEACHER"
 
+        classId={activeLiveMeta.classId}
+
+        subjectCode={periodForm.subject_code}
+
+        periodNo={periodForm.period_no}
+
         studentContextName="Class 8-B Cohort"
 
+      />
+
+      {/* IN-APP PTM VIDEO CONFERENCE (LIVEKIT SFU) */}
+      <EduVideoConferenceModal
+        isOpen={Boolean(activePtmVideoSlot)}
+        onClose={() => {
+          setActivePtmVideoSlot(null);
+          triggerToast('PTM LiveKit conference session ended.');
+        }}
+        roomName={`edu360-ptm-${activePtmVideoSlot?.id || 'default'}`}
+        roomTitle={`PTM Conference • ${activePtmVideoSlot?.booked_student_name || 'Student'} (${activePtmVideoSlot?.start_time || ''})`}
+        userName={user?.name || 'Mrs. Ananya Verma'}
+        userRole="TEACHER"
+        studentId={activePtmVideoSlot?.booked_student_id || undefined}
+        studentContextName={activePtmVideoSlot?.booked_student_name || 'Student'}
       />
 
       {/* POST-EXAM PROCTORING AUDIT DOSSIER MODAL */}

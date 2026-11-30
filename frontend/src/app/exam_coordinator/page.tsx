@@ -147,6 +147,7 @@ export default function ExamCoordinatorPage() {
   // Data State
 
   const [tasks, setTasks] = useState<AdminTask[]>([]);
+  const [feeHoldClassCounts, setFeeHoldClassCounts] = useState<Record<string, number>>({});
   const [academicSyncRequests, setAcademicSyncRequests] = useState<ExamSyncRequestItem[]>([]);
   const [showResolveSyncModal, setShowResolveSyncModal] = useState(false);
   const [resolvingSync, setResolvingSync] = useState<ExamSyncRequestItem | null>(null);
@@ -595,7 +596,7 @@ export default function ExamCoordinatorPage() {
 
     try {
 
-      const [tRes, qpRes, schedRes, rcRes, sumRes, absRes, reExamsRes, staffRes, syncRes] = await Promise.all([
+      const [tRes, qpRes, schedRes, rcRes, sumRes, absRes, reExamsRes, staffRes, syncRes, defaultersRes] = await Promise.all([
 
         api.getAdminTasks('exam'),
 
@@ -613,9 +614,26 @@ export default function ExamCoordinatorPage() {
 
         api.getStaff(),
 
-        api.getExamSyncRequests()
+        api.getExamSyncRequests(),
+
+        api.getFeeDefaulters({ include_settled: false }).catch(() => [])
 
       ]);
+
+      const holdCounts: Record<string, number> = {};
+      (defaultersRes || []).forEach((d: any) => {
+        if (d.status !== 'Settled' || d.exam_hold_status === 'Held') {
+          const clsKey = (d.class_name || '').trim().toLowerCase();
+          if (clsKey) {
+            holdCounts[clsKey] = (holdCounts[clsKey] || 0) + 1;
+            const gradeOnly = clsKey.split('-')[0].trim();
+            if (gradeOnly && gradeOnly !== clsKey) {
+              holdCounts[gradeOnly] = (holdCounts[gradeOnly] || 0) + 1;
+            }
+          }
+        }
+      });
+      setFeeHoldClassCounts(holdCounts);
 
       setReExamMandates(reExamsRes || []);
 
@@ -1434,9 +1452,9 @@ export default function ExamCoordinatorPage() {
 
       {toastMessage && (
 
-        <div className="fixed bottom-6 right-6 z-50 rounded-2xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 px-4 py-3 text-xs font-bold shadow-2xl flex items-center gap-2 animate-in fade-in slide-in-from-bottom-3">
+        <div className="fixed bottom-6 right-6 z-50 rounded-2xl bg-slate-900 text-white border border-slate-700 dark:bg-slate-800 dark:text-white dark:border-slate-600 px-4 py-3 text-xs font-bold shadow-2xl flex items-center gap-2 animate-in fade-in slide-in-from-bottom-3">
 
-          <Sparkles className="h-4 w-4 text-violet-400 dark:text-violet-600" />
+          <Sparkles className="h-4 w-4 text-violet-400" />
 
           <span>{toastMessage}</span>
 
@@ -3797,10 +3815,33 @@ export default function ExamCoordinatorPage() {
                               <span><strong>{batch.totalSlots}</strong> Subject Papers</span>
                             </span>
                             <span>•</span>
-                            <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold">
-                              <Ticket className="h-3.5 w-3.5" />
-                              <span>Admit Passes Dispatched (100%)</span>
-                            </span>
+                            {(() => {
+                              const hasPendingClearance = batch.slots.some(s => !s.academic_clearance);
+                              const clsKey = (batch.className || '').trim().toLowerCase();
+                              const heldCount = feeHoldClassCounts[clsKey] || feeHoldClassCounts[clsKey.split('-')[0].trim()] || 0;
+                              if (hasPendingClearance) {
+                                return (
+                                  <span className="flex items-center gap-1 text-amber-600 dark:text-amber-400 font-semibold">
+                                    <Clock className="h-3.5 w-3.5" />
+                                    <span>Clearance Pending (Admit Cards Held)</span>
+                                  </span>
+                                );
+                              }
+                              if (heldCount > 0) {
+                                return (
+                                  <span className="flex items-center gap-1 text-amber-600 dark:text-amber-400 font-semibold">
+                                    <AlertTriangle className="h-3.5 w-3.5" />
+                                    <span>Admit Passes Partial ({heldCount} Fee Hold)</span>
+                                  </span>
+                                );
+                              }
+                              return (
+                                <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold">
+                                  <Ticket className="h-3.5 w-3.5" />
+                                  <span>Admit Passes Dispatched (100%)</span>
+                                </span>
+                              );
+                            })()}
                           </div>
                         </div>
                       </div>
@@ -3896,10 +3937,32 @@ export default function ExamCoordinatorPage() {
                                 )}
                               </td>
                               <td className="p-3.5">
-                                <span className="px-2.5 py-1 rounded-xl text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center gap-1 w-fit">
-                                  <Ticket className="h-3 w-3" />
-                                  <span>Admit Card Active</span>
-                                </span>
+                                {(() => {
+                                  const clsKey = (row.class_name || '').trim().toLowerCase();
+                                  const heldCount = feeHoldClassCounts[clsKey] || feeHoldClassCounts[clsKey.split('-')[0].trim()] || 0;
+                                  if (!row.academic_clearance) {
+                                    return (
+                                      <span className="px-2.5 py-1 rounded-xl text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 flex items-center gap-1 w-fit">
+                                        <Clock className="h-3 w-3" />
+                                        <span>Pending Clearance</span>
+                                      </span>
+                                    );
+                                  }
+                                  if (heldCount > 0) {
+                                    return (
+                                      <span className="px-2.5 py-1 rounded-xl text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 flex items-center gap-1 w-fit">
+                                        <AlertTriangle className="h-3 w-3" />
+                                        <span>Partial ({heldCount} Fee Hold)</span>
+                                      </span>
+                                    );
+                                  }
+                                  return (
+                                    <span className="px-2.5 py-1 rounded-xl text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center gap-1 w-fit">
+                                      <Ticket className="h-3 w-3" />
+                                      <span>Admit Card Active</span>
+                                    </span>
+                                  );
+                                })()}
                               </td>
                               <td className="p-3.5 text-right">
                                 <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-semibold">
@@ -4009,10 +4072,32 @@ export default function ExamCoordinatorPage() {
                                 )}
                               </td>
                               <td className="p-3.5">
-                                <span className="px-2.5 py-1 rounded-xl text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center gap-1 w-fit">
-                                  <Ticket className="h-3 w-3" />
-                                  <span>Admit Card Active</span>
-                                </span>
+                                {(() => {
+                                  const clsKey = (row.class_name || '').trim().toLowerCase();
+                                  const heldCount = feeHoldClassCounts[clsKey] || feeHoldClassCounts[clsKey.split('-')[0].trim()] || 0;
+                                  if (!row.academic_clearance) {
+                                    return (
+                                      <span className="px-2.5 py-1 rounded-xl text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 flex items-center gap-1 w-fit">
+                                        <Clock className="h-3 w-3" />
+                                        <span>Pending Clearance</span>
+                                      </span>
+                                    );
+                                  }
+                                  if (heldCount > 0) {
+                                    return (
+                                      <span className="px-2.5 py-1 rounded-xl text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 flex items-center gap-1 w-fit">
+                                        <AlertTriangle className="h-3 w-3" />
+                                        <span>Partial ({heldCount} Fee Hold)</span>
+                                      </span>
+                                    );
+                                  }
+                                  return (
+                                    <span className="px-2.5 py-1 rounded-xl text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center gap-1 w-fit">
+                                      <Ticket className="h-3 w-3" />
+                                      <span>Admit Card Active</span>
+                                    </span>
+                                  );
+                                })()}
                               </td>
                               <td className="p-3.5 text-right">
                                 <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-semibold">
@@ -5340,7 +5425,7 @@ export default function ExamCoordinatorPage() {
 
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
 
-          <div className="w-full max-w-2xl rounded-3xl bg-white dark:bg-slate-900 p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 max-h-[90vh] overflow-y-auto animate-in fade-in zoom-in-95">
+          <div className="w-full max-w-5xl rounded-3xl bg-white dark:bg-slate-900 p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 max-h-[90vh] overflow-y-auto animate-in fade-in zoom-in-95">
 
             <div className="flex items-center justify-between border-b pb-3 border-slate-100 dark:border-slate-800">
 
@@ -5470,9 +5555,9 @@ export default function ExamCoordinatorPage() {
 
                   {batchSlots.map((slot, index) => (
 
-                    <div key={index} className="grid grid-cols-12 gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/50 items-center">
+                    <div key={index} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/50 items-end">
 
-                      <div className="col-span-3">
+                      <div>
 
                         <span className="text-[9px] text-slate-400 block font-bold">SUBJECT</span>
 
@@ -5496,7 +5581,7 @@ export default function ExamCoordinatorPage() {
 
                       </div>
 
-                      <div className="col-span-3">
+                      <div>
 
                         <span className="text-[9px] text-slate-400 block font-bold">DATE</span>
 
@@ -5520,7 +5605,7 @@ export default function ExamCoordinatorPage() {
 
                       </div>
 
-                      <div className="col-span-3">
+                      <div>
 
                         <span className="text-[9px] text-slate-400 block font-bold">ONLINE ROOM / PROCTOR</span>
 
@@ -5544,7 +5629,7 @@ export default function ExamCoordinatorPage() {
 
                       </div>
 
-                      <div className="col-span-3">
+                      <div>
 
                         <div className="flex items-center justify-between">
 
@@ -5650,7 +5735,7 @@ export default function ExamCoordinatorPage() {
 
               >
 
-                Publish Class {batchClass} Schedule ({batchSlots.length} Exams) &amp; Route to Academic Desk
+                Publish {batchClass.startsWith('Class') ? batchClass : `Class ${batchClass}`} Schedule ({batchSlots.length} Exams) &amp; Route to Academic Desk
 
               </button>
 
@@ -6044,7 +6129,7 @@ export default function ExamCoordinatorPage() {
 
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
 
-          <div className="w-full max-w-2xl rounded-3xl bg-white dark:bg-slate-900 p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 max-h-[90vh] overflow-y-auto animate-in fade-in zoom-in-95">
+          <div className="w-full max-w-5xl rounded-3xl bg-white dark:bg-slate-900 p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 max-h-[90vh] overflow-y-auto animate-in fade-in zoom-in-95">
 
             <div className="flex items-center justify-between border-b pb-3 border-slate-100 dark:border-slate-800">
 

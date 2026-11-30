@@ -15,11 +15,19 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { HomeworkSubmission } from '@/lib/types';
+import { api } from '@/lib/api';
 
 interface HomeworkCanvasProps {
   submission: HomeworkSubmission;
   onSave: (marks: number, remarks: string, annotationsJson: string) => Promise<void>;
   readOnly?: boolean;
+  studentName?: string;
+  rollNo?: string;
+  admissionId?: string;
+  homeworkTitle?: string;
+  subjectName?: string;
+  fileName?: string;
+  maxMarks?: number;
 }
 
 type ToolMode = 'pen' | 'tick' | 'text';
@@ -28,24 +36,224 @@ interface AnnotationItem {
   type: 'tick' | 'text' | 'circle' | 'stroke';
   x: number;
   y: number;
+  pageIndex?: number;
   color?: string;
   text?: string;
   points?: { x: number; y: number }[];
 }
 
-export function HomeworkCanvas({ submission, onSave, readOnly = false }: HomeworkCanvasProps) {
+interface PageCanvasProps {
+  pageUrl: string;
+  pageIndex: number;
+  totalPages: number;
+  annotations: AnnotationItem[];
+  activeTool: ToolMode;
+  textInputVal: string;
+  readOnly: boolean;
+  onAddAnnotation: (item: AnnotationItem) => void;
+}
+
+function drawAnnotationList(ctx: CanvasRenderingContext2D, items: AnnotationItem[]) {
+  items.forEach(item => {
+    if (item.type === 'tick') {
+      ctx.fillStyle = item.color || "#10b981";
+      ctx.font = "bold 26px sans-serif";
+      ctx.fillText("✓", item.x, item.y);
+    } else if (item.type === 'circle') {
+      ctx.strokeStyle = item.color || "#ef4444";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(item.x, item.y, 35, 0, 2 * Math.PI);
+      ctx.stroke();
+    } else if (item.type === 'text') {
+      ctx.fillStyle = item.color || "#ef4444";
+      ctx.font = "bold 13px sans-serif";
+      ctx.fillText(`✎ ${item.text || ''}`, item.x, item.y);
+    } else if (item.type === 'stroke' && item.points && item.points.length > 1) {
+      ctx.strokeStyle = item.color || "#ef4444";
+      ctx.lineWidth = 3;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.moveTo(item.points[0].x, item.points[0].y);
+      for (let i = 1; i < item.points.length; i++) {
+        ctx.lineTo(item.points[i].x, item.points[i].y);
+      }
+      ctx.stroke();
+    }
+  });
+}
+
+function PageAnnotatableCanvas({
+  pageUrl,
+  pageIndex,
+  totalPages,
+  annotations,
+  activeTool,
+  textInputVal,
+  readOnly,
+  onAddAnnotation,
+}: PageCanvasProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const [dims, setDims] = useState<{ w: number; h: number }>({ w: 720, h: 960 });
+  const [isDrawing, setIsDrawing] = useState(false);
+  const [currentStroke, setCurrentStroke] = useState<{ x: number; y: number }[]>([]);
+
+  const pageAnnotations = annotations.filter(a => (a.pageIndex ?? 0) === pageIndex);
+
+  useEffect(() => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      imgRef.current = img;
+      const targetW = 720;
+      const targetH = Math.max(240, Math.round(targetW * (img.naturalHeight / (img.naturalWidth || 1))));
+      setDims({ w: targetW, h: targetH });
+    };
+    img.src = pageUrl;
+  }, [pageUrl]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    if (imgRef.current && imgRef.current.complete) {
+      ctx.drawImage(imgRef.current, 0, 0, canvas.width, canvas.height);
+    }
+    drawAnnotationList(ctx, pageAnnotations);
+  }, [dims, pageAnnotations, pageUrl]);
+
+  const getCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { x: 0, y: 0 };
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: (e.clientX - rect.left) * (canvas.width / rect.width),
+      y: (e.clientY - rect.top) * (canvas.height / rect.height),
+    };
+  };
+
+  const onDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (readOnly) return;
+    const { x, y } = getCoords(e);
+    if (activeTool === 'tick') {
+      onAddAnnotation({ type: 'tick', x, y, pageIndex, color: '#10b981' });
+    } else if (activeTool === 'text') {
+      onAddAnnotation({ type: 'text', x, y, pageIndex, text: textInputVal, color: '#ef4444' });
+    } else if (activeTool === 'pen') {
+      setIsDrawing(true);
+      setCurrentStroke([{ x, y }]);
+    }
+  };
+
+  const onMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (readOnly || !isDrawing || activeTool !== 'pen') return;
+    const { x, y } = getCoords(e);
+    setCurrentStroke(prev => [...prev, { x, y }]);
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!ctx) return;
+    ctx.strokeStyle = '#ef4444';
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.lineTo(x, y);
+    ctx.stroke();
+  };
+
+  const onUp = () => {
+    if (isDrawing && currentStroke.length > 1) {
+      onAddAnnotation({ type: 'stroke', x: 0, y: 0, pageIndex, points: currentStroke, color: '#ef4444' });
+    }
+    setIsDrawing(false);
+    setCurrentStroke([]);
+  };
+
+  return (
+    <div className="space-y-1.5 w-full flex flex-col items-center">
+      <div className="w-full max-w-[720px] flex items-center justify-between px-1">
+        <span className="text-[11px] font-bold text-slate-600 bg-slate-100 border border-slate-200 px-2.5 py-0.5 rounded-full">
+          Page {pageIndex + 1} of {totalPages}
+        </span>
+      </div>
+      <div className="relative border-2 border-slate-200 rounded-xl overflow-hidden shadow-inner bg-white w-full max-w-[720px]">
+        <canvas
+          ref={canvasRef}
+          width={dims.w}
+          height={dims.h}
+          onMouseDown={onDown}
+          onMouseMove={onMove}
+          onMouseUp={onUp}
+          onMouseLeave={onUp}
+          className={`w-full h-auto block ${readOnly ? 'cursor-default' : 'cursor-crosshair'}`}
+        />
+      </div>
+    </div>
+  );
+}
+
+export function HomeworkCanvas({
+  submission,
+  onSave,
+  readOnly = false,
+  studentName,
+  rollNo,
+  admissionId,
+  homeworkTitle,
+  subjectName,
+  fileName,
+  maxMarks = 20,
+}: HomeworkCanvasProps) {
+  const effectiveMaxMarks = maxMarks && maxMarks > 0 ? maxMarks : 20;
+  const displayStudentName = studentName || submission.student_name || `Student #${submission.student_id}`;
+  const displayFileUrl = submission.original_file_url || '';
+  const displayFileName = fileName || (displayFileUrl ? displayFileUrl.split('/').pop() || displayFileUrl : 'Uploaded Submission');
+  const displayHomeworkTitle = homeworkTitle || `Homework #${submission.homework_id}`;
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [activeTool, setActiveTool] = useState<ToolMode>('tick');
   const [isDrawing, setIsDrawing] = useState(false);
   const [currentStroke, setCurrentStroke] = useState<{ x: number; y: number }[]>([]);
   const [annotations, setAnnotations] = useState<AnnotationItem[]>([]);
-  const [marks, setMarks] = useState<number>(submission.marks_obtained || 17.5);
-  const [remarks, setRemarks] = useState<string>(
-    submission.teacher_remarks || "Good method in Q2, revise formula in Q4 before test!"
-  );
+  const [marks, setMarks] = useState<number>(submission.marks_obtained ?? 0);
+  const [remarks, setRemarks] = useState<string>(submission.teacher_remarks || "");
   const [saving, setSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
-  const [textInputVal, setTextInputVal] = useState("Revise formula sign in Q4");
+  const [textInputVal, setTextInputVal] = useState("Revise step calculation");
+  const [pageUrls, setPageUrls] = useState<string[]>([]);
+  const [pagesLoading, setPagesLoading] = useState(false);
+
+  // Load multi-page PDF or full image pages from backend if available
+  useEffect(() => {
+    let active = true;
+    if (!displayFileUrl || displayFileUrl === '/samples/math_worksheet.png') {
+      setPageUrls([]);
+      setPagesLoading(false);
+      return;
+    }
+    setPagesLoading(true);
+    api.getHomeworkFilePages(displayFileUrl).then(res => {
+      if (!active) return;
+      if (res.exists && Array.isArray(res.pages) && res.pages.length > 0) {
+        setPageUrls(res.pages);
+      } else {
+        setPageUrls([]);
+      }
+      setPagesLoading(false);
+    }).catch(() => {
+      if (active) {
+        setPageUrls([]);
+        setPagesLoading(false);
+      }
+    });
+    return () => { active = false; };
+  }, [displayFileUrl]);
 
   // Load existing annotations
   useEffect(() => {
@@ -64,68 +272,151 @@ export function HomeworkCanvas({ submission, onSave, readOnly = false }: Homewor
     } else {
       setAnnotations([]);
     }
-    setMarks(submission.marks_obtained !== undefined && submission.marks_obtained !== null ? submission.marks_obtained : 17.5);
-    setRemarks(submission.teacher_remarks || "Good method in Q2, revise formula in Q4 before test!");
+    setMarks(submission.marks_obtained !== undefined && submission.marks_obtained !== null ? submission.marks_obtained : 0);
+    setRemarks(submission.teacher_remarks || "");
     setSavedSuccess(false);
   }, [submission]);
 
-  // Redraw canvas whenever annotations change
+  // Redraw canvas whenever annotations or submission change
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    // Clear and draw background worksheet simulation
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    
-    // Draw clean lined worksheet paper
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    // Header bar on worksheet
-    ctx.fillStyle = "#f8fafc";
-    ctx.fillRect(0, 0, canvas.width, 60);
-    ctx.fillStyle = "#1e293b";
-    ctx.font = "bold 15px sans-serif";
-    ctx.fillText("Class 8B • Mathematics Assignment #4: Quadratic Factoring", 24, 35);
-    ctx.font = "12px sans-serif";
-    ctx.fillStyle = "#64748b";
-    ctx.fillText("Student: Aarav Sharma • Roll #14 • Adm #EDU-2024-082", 24, 52);
-
-    // Draw question lines and student handwritten math simulation
-    drawWorksheetContent(ctx);
-
-    // Draw saved annotations
-    annotations.forEach(item => {
-      if (item.type === 'tick') {
-        ctx.fillStyle = item.color || "#10b981";
-        ctx.font = "bold 26px sans-serif";
-        ctx.fillText("✓", item.x, item.y);
-      } else if (item.type === 'circle') {
-        ctx.strokeStyle = item.color || "#ef4444";
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(item.x, item.y, 35, 0, 2 * Math.PI);
-        ctx.stroke();
-      } else if (item.type === 'text') {
-        ctx.fillStyle = item.color || "#ef4444";
-        ctx.font = "bold 13px sans-serif";
-        ctx.fillText(`✎ ${item.text || ''}`, item.x, item.y);
-      } else if (item.type === 'stroke' && item.points && item.points.length > 1) {
-        ctx.strokeStyle = item.color || "#ef4444";
-        ctx.lineWidth = 3;
-        ctx.lineCap = "round";
-        ctx.lineJoin = "round";
-        ctx.beginPath();
-        ctx.moveTo(item.points[0].x, item.points[0].y);
-        for (let i = 1; i < item.points.length; i++) {
-          ctx.lineTo(item.points[i].x, item.points[i].y);
+    const drawAnnotationsOverlay = () => {
+      annotations.forEach(item => {
+        if (item.type === 'tick') {
+          ctx.fillStyle = item.color || "#10b981";
+          ctx.font = "bold 26px sans-serif";
+          ctx.fillText("✓", item.x, item.y);
+        } else if (item.type === 'circle') {
+          ctx.strokeStyle = item.color || "#ef4444";
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(item.x, item.y, 35, 0, 2 * Math.PI);
+          ctx.stroke();
+        } else if (item.type === 'text') {
+          ctx.fillStyle = item.color || "#ef4444";
+          ctx.font = "bold 13px sans-serif";
+          ctx.fillText(`✎ ${item.text || ''}`, item.x, item.y);
+        } else if (item.type === 'stroke' && item.points && item.points.length > 1) {
+          ctx.strokeStyle = item.color || "#ef4444";
+          ctx.lineWidth = 3;
+          ctx.lineCap = "round";
+          ctx.lineJoin = "round";
+          ctx.beginPath();
+          ctx.moveTo(item.points[0].x, item.points[0].y);
+          for (let i = 1; i < item.points.length; i++) {
+            ctx.lineTo(item.points[i].x, item.points[i].y);
+          }
+          ctx.stroke();
         }
-        ctx.stroke();
-      }
-    });
-  }, [annotations]);
+      });
+    };
+
+    const drawHeader = () => {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Header bar on worksheet using actual student & homework metadata
+      ctx.fillStyle = "#f8fafc";
+      ctx.fillRect(0, 0, canvas.width, 64);
+      ctx.strokeStyle = "#e2e8f0";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, 64);
+      ctx.lineTo(canvas.width, 64);
+      ctx.stroke();
+
+      ctx.fillStyle = "#1e293b";
+      ctx.font = "bold 15px sans-serif";
+      ctx.fillText(`${subjectName || 'Assessment'} • ${displayHomeworkTitle}`.slice(0, 68), 24, 28);
+      ctx.font = "12px sans-serif";
+      ctx.fillStyle = "#475569";
+      const metaParts = [
+        `Student: ${displayStudentName}`,
+        rollNo ? `Roll #${rollNo}` : '',
+        admissionId ? `Adm #${admissionId}` : '',
+      ].filter(Boolean).join(" • ");
+      ctx.fillText(metaParts.slice(0, 78), 24, 50);
+    };
+
+    drawHeader();
+
+    const lowerUrl = displayFileUrl.toLowerCase();
+    const isImageSubmission =
+      lowerUrl.startsWith('data:image/') ||
+      /\.(png|jpe?g|webp)(\?.*)?$/i.test(lowerUrl);
+
+    if (displayFileUrl === '/samples/math_worksheet.png') {
+      drawWorksheetContent(ctx);
+      drawAnnotationsOverlay();
+      return;
+    }
+
+    if (isImageSubmission) {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        drawHeader();
+        const maxW = canvas.width - 40;
+        const maxH = canvas.height - 84;
+        const ratio = Math.min(maxW / img.width, maxH / img.height, 1);
+        const drawW = img.width * ratio;
+        const drawH = img.height * ratio;
+        ctx.drawImage(img, (canvas.width - drawW) / 2, 74, drawW, drawH);
+        drawAnnotationsOverlay();
+      };
+      img.onerror = () => {
+        drawUploadedFileCard(ctx, displayStudentName, displayHomeworkTitle, displayFileName, displayFileUrl, submission.submitted_at);
+        drawAnnotationsOverlay();
+      };
+      img.src = displayFileUrl;
+      return;
+    }
+
+    drawUploadedFileCard(ctx, displayStudentName, displayHomeworkTitle, displayFileName, displayFileUrl, submission.submitted_at);
+    drawAnnotationsOverlay();
+  }, [annotations, submission, displayStudentName, rollNo, admissionId, displayHomeworkTitle, subjectName, displayFileName, displayFileUrl]);
+
+  function drawUploadedFileCard(
+    ctx: CanvasRenderingContext2D,
+    sName: string,
+    hwTitle: string,
+    fName: string,
+    fUrl: string,
+    submittedAt?: string
+  ) {
+    // Document preview frame for real student uploads (PDF / Document)
+    ctx.fillStyle = "#f8fafc";
+    ctx.strokeStyle = "#cbd5e1";
+    ctx.lineWidth = 1.5;
+    ctx.fillRect(28, 86, 584, 355);
+    ctx.strokeRect(28, 86, 584, 355);
+
+    ctx.fillStyle = "#eff6ff";
+    ctx.fillRect(28, 86, 584, 54);
+    ctx.fillStyle = "#1d4ed8";
+    ctx.font = "bold 14px sans-serif";
+    ctx.fillText("STUDENT UPLOADED SUBMISSION DOCUMENT", 48, 118);
+
+    ctx.fillStyle = "#0f172a";
+    ctx.font = "bold 16px sans-serif";
+    ctx.fillText(`File: ${fName}`.slice(0, 56), 48, 175);
+
+    ctx.fillStyle = "#334155";
+    ctx.font = "13px sans-serif";
+    ctx.fillText(`Submitted By: ${sName}`, 48, 210);
+    ctx.fillText(`Assignment: ${hwTitle}`.slice(0, 62), 48, 236);
+    ctx.fillText(`Timestamp: ${submittedAt ? new Date(submittedAt).toLocaleString() : 'Recorded'}`, 48, 262);
+    ctx.fillText(`Storage Ref: ${fUrl || 'Local Upload'}`.slice(0, 65), 48, 288);
+
+    ctx.fillStyle = "#64748b";
+    ctx.font = "12px sans-serif";
+    ctx.fillText("Use Green Tick, Red Pen, or Text Remark tools above to annotate directly on this sheet.", 48, 345);
+    ctx.fillText("Enter Score & Teacher Feedback on the right panel, then click Save & Return to Student.", 48, 368);
+  }
 
   function drawWorksheetContent(ctx: CanvasRenderingContext2D) {
     // Q1
@@ -322,18 +613,40 @@ export function HomeworkCanvas({ submission, onSave, readOnly = false }: Homewor
           </div>
         )}
 
-        {/* The Interactive Canvas */}
-        <div className="relative border-2 border-slate-200 rounded-xl overflow-hidden shadow-inner bg-slate-100">
-          <canvas
-            ref={canvasRef}
-            width={640}
-            height={480}
-            onMouseDown={handleMouseDown}
-            onMouseMove={handleMouseMove}
-            onMouseUp={handleMouseUp}
-            className={`w-full max-w-[640px] h-auto ${readOnly ? 'cursor-default' : 'cursor-crosshair'}`}
-          />
-        </div>
+        {/* Full-Page / Multi-Page PDF or Fallback Interactive Canvas */}
+        {pagesLoading ? (
+          <div className="w-full max-w-[720px] h-72 rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 flex items-center justify-center text-xs font-semibold text-slate-500">
+            Loading all document pages...
+          </div>
+        ) : pageUrls.length > 0 ? (
+          <div className="w-full flex flex-col items-center gap-5 max-h-[68vh] overflow-y-auto pr-1">
+            {pageUrls.map((url, idx) => (
+              <PageAnnotatableCanvas
+                key={`${url}-${idx}`}
+                pageUrl={url}
+                pageIndex={idx}
+                totalPages={pageUrls.length}
+                annotations={annotations}
+                activeTool={activeTool}
+                textInputVal={textInputVal}
+                readOnly={readOnly}
+                onAddAnnotation={(item) => setAnnotations(prev => [...prev, item])}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="relative border-2 border-slate-200 rounded-xl overflow-hidden shadow-inner bg-slate-100">
+            <canvas
+              ref={canvasRef}
+              width={640}
+              height={480}
+              onMouseDown={handleMouseDown}
+              onMouseMove={handleMouseMove}
+              onMouseUp={handleMouseUp}
+              className={`w-full max-w-[640px] h-auto ${readOnly ? 'cursor-default' : 'cursor-crosshair'}`}
+            />
+          </div>
+        )}
         
         <p className="mt-2 text-[11px] text-slate-500 flex items-center gap-1">
           <HelpCircle className="h-3.5 w-3.5 text-slate-400" />
@@ -356,31 +669,31 @@ export function HomeworkCanvas({ submission, onSave, readOnly = false }: Homewor
               </span>
             </div>
             <h4 className="mt-1 text-base font-bold text-slate-900">
-              Worksheet #4 Assessment
+              {displayHomeworkTitle}
             </h4>
           </div>
 
           {/* Marks input */}
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Score Obtained (out of 20)
+              Score Obtained (out of {effectiveMaxMarks})
             </label>
             <div className="flex items-center gap-2">
               <input
                 type="number"
                 min="0"
-                max="20"
+                max={effectiveMaxMarks}
                 step="0.5"
                 disabled={readOnly}
                 value={marks}
                 onChange={(e) => setMarks(parseFloat(e.target.value) || 0)}
                 className="w-24 rounded-xl border border-slate-300 px-3 py-2 text-lg font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-slate-100 tabular-nums"
               />
-              <span className="text-sm font-bold text-slate-500">/ 20</span>
+              <span className="text-sm font-bold text-slate-500">/ {effectiveMaxMarks}</span>
               <span className={`ml-auto font-bold text-xs px-2.5 py-1 rounded-lg ${
-                marks >= 16 ? 'bg-emerald-50 text-emerald-700' : marks >= 12 ? 'bg-amber-50 text-amber-700' : 'bg-red-50 text-red-700'
+                (marks / effectiveMaxMarks) >= 0.8 ? 'bg-emerald-50 text-emerald-700' : (marks / effectiveMaxMarks) >= 0.6 ? 'bg-amber-50 text-amber-700' : 'bg-red-50 text-red-700'
               }`}>
-                {((marks / 20) * 100).toFixed(0)}%
+                {((marks / effectiveMaxMarks) * 100).toFixed(0)}%
               </span>
             </div>
           </div>
@@ -395,7 +708,7 @@ export function HomeworkCanvas({ submission, onSave, readOnly = false }: Homewor
               disabled={readOnly}
               value={remarks}
               onChange={(e) => setRemarks(e.target.value)}
-              placeholder="e.g. Good method in Q2, revise formula in Q4..."
+              placeholder="Enter pedagogical feedback for this student's submission..."
               className="w-full rounded-xl border border-slate-300 p-3 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-slate-100 leading-relaxed"
             />
           </div>

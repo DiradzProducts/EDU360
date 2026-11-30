@@ -151,7 +151,7 @@ def generate_doc():
     r2.font.bold = True
     r2.font.color.rgb = RGBColor(0x38, 0xBD, 0xF8)
 
-    r3 = p.add_run("Document Version: 3.0 (Production Architecture Baseline) | Platforms: 8 Canonical Roles (Web & Mobile)")
+    r3 = p.add_run("Document Version: 3.5 (Production Hardened Baseline) | Platforms: 8 Canonical Roles (Web & Mobile)")
     r3.font.name = 'Calibri'
     r3.font.size = Pt(10)
     r3.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
@@ -170,27 +170,27 @@ def generate_doc():
     p1 = doc.add_paragraph()
     r = p1.add_run("1. Actionable Management Intelligence: ")
     r.bold = True
-    p1.add_run("Highlights what needs attention today, why it matters, and who needs to take action via a real-time Red / Orange / Green Priority Triage Engine with purged inactive categories.")
+    p1.add_run("Highlights what needs attention today, why it matters, and who needs to take action via a real-time Red / Orange / Green Priority Triage Engine and a 100% Database-Aggregated Executive Pulse (live collections, fee defaulter aging tiers, pending fee waivers, live payroll status, and pending exit clearances directly from PostgreSQL).")
 
     p2 = doc.add_paragraph()
     r = p2.add_run("2. Outcome-Oriented Parent Involvement & Tri-Directional Communications: ")
     r.bold = True
-    p2.add_run("Eliminates spam via an anti-spam moving-slider dashboard on mobile for routine updates, coupled with a shared Student Focus Table, multi-student family profile switching, and high-signal alerts (morning absence warnings and homework oversight).")
+    p2.add_run("Eliminates spam via an anti-spam moving-slider dashboard on mobile for routine updates, coupled with a shared Student Focus Table, multi-student family profile switching, and high-signal alerts (morning absence warnings, homework oversight, and late join gatekeeper alerts).")
 
     p3 = doc.add_paragraph()
-    r = p3.add_run("3. Zero Extra Burden for Teachers: ")
+    r = p3.add_run("3. Zero Extra Burden for Teachers & Real T0 Telemetry: ")
     r.bold = True
-    p3.add_run("Online class attendance via a 10-minute WebRTC telemetry rule, period-wise subject attendance auto-excused upon approved leave, curriculum delivery checked off directly into PostgreSQL, homework assignment dual notification fan-out, and SpeedGrader inline canvas correction.")
+    p3.add_run("Automated WebRTC attendance via a real-time 4-Tier Gatekeeper & Auto-Lock engine calculated against true PostgreSQL class start timestamps (T0), completely replacing synthetic sliders and simulators (<=10m Present, 10-15m Late, 15-20m Gatekeeper Lobby, >20m Auto-Lock Absent).")
 
     p4 = doc.add_paragraph()
     r = p4.add_run("4. Deterministic Time-Alignment & Governance-First Security: ")
     r.bold = True
-    p4.add_run("Centralized ClockProvider simulation engine synchronizing timetables, period bells, and exam lifecycles across all 8 portals, backed by HMAC-SHA256 tokens, targeted user-id notifications, and pessimistic row locking.")
+    p4.add_run("Centralized ClockProvider simulation engine synchronizing timetables, period bells, and exam lifecycles across all 8 portals, backed by HMAC-SHA256 tokens, four-eye payroll revision loops with granular payslip adjustments (PATCH /api/finance/payroll/slips/{id}), and pessimistic row locking.")
 
     p5 = doc.add_paragraph()
-    r = p5.add_run("5. Zero-Disruption Atomic SIS Onboarding: ")
+    r = p5.add_run("5. Zero-Disruption Atomic SIS Onboarding & Reversible Exit Lifecycle: ")
     r.bold = True
-    p5.add_run("New candidate conversions from Admissions CRM execute as single-pass transactional inceptions calculating sequential roll numbers, seeding annual fee milestones, linking parent accounts, and propagating instantly to rosters.")
+    p5.add_run("New candidate conversions from Admissions CRM execute as single-pass transactional inceptions calculating sequential roll numbers, seeding annual fee milestones, linking parent accounts, and propagating instantly to rosters. For student exits, the system enforces authentic fee verification against FeeDefaulter, generates dynamic SHA-256 document certificates, and provides an Administrative Rollback Engine (DELETE /api/admin/exit-clearances/{id}) that cleanly restores student status back to Active.")
 
     # 2. Platform Strategy
     add_heading(doc, "2. Platform Strategy & Multi-Portal Architecture", level=1)
@@ -231,15 +231,20 @@ def generate_doc():
         ["Medical Re-Exam Protocol", "Approve", "Pacing Sync", "Schedule Hall", "Fee Audit", "None", "Invigilate", "View Admit", "Apply (Docs)"],
         ["Teacher Exam & Substitution Sync", "Full (Audit)", "Manage Proxy", "Invigilation Sync", "None", "None", "Live Schedule", "None", "None"],
         ["Teacher Homework Assignment Fan-out", "Full (Audit)", "Audit Pacing", "None", "None", "None", "Assign HW", "Receive Alert", "Receive Alert"],
+        ["Multi-Page Homework Ingestion", "Full (Audit)", "None", "None", "None", "None", "Upload & Grade", "Submit Multi-page", "View Child"],
         ["Morning Absence Critical Alert", "Full (Audit)", "None", "None", "None", "None", "Trigger Alert", "Status Stamp", "Receive Alert"],
         ["Bank Reconcile Ledger Auto-Settle", "Full (Audit)", "None", "None", "Reconcile", "None", "None", "View Receipt", "Scan & Pay"],
         ["Staff Payroll & LOP Deductions", "Authorize (Check)", "Workload Sync", "None", "Draft Batch (Maker)", "None", "View Payslip", "None", "None"],
+        ["Staff Payslip Line-Item Revision", "Request Revision", "None", "None", "Adjust Slips (Maker)", "None", "View Updated", "None", "None"],
         ["Live Online Class Hosting", "Full (Audit)", "Monitor Class", "None", "None", "None", "Full (Host)", "Join/Replay", "None"],
-        ["Auto-Attendance (10-Min Rule)", "Full (Audit)", "View Register", "None", "None", "None", "Live Roster", "Status Stamp", "View Child"],
+        ["Live WebRTC 4-Tier Gatekeeper", "Full (Audit)", "None", "None", "None", "None", "Gatekeeper Control", "Lobby / Locked", "Alert on Lock"],
+        ["Auto-Attendance (Real T0 Telemetry)", "Full (Audit)", "View Register", "None", "None", "None", "Live Roster", "Status Stamp", "View Child"],
         ["SpeedGrader Inline Canvas", "Full (Audit)", "Audit Pacing", "None", "None", "None", "Grade & Mark", "Submit/View", "View Child"],
         ["Staff Leave (CL/SL/EL/LOP)", "Approve/Reject", "Substitute Match", "None", "Payroll LOP Sync", "None", "Apply/Track", "None", "None"],
         ["PTM Concurrency Booking & Notes", "Full (Audit)", "Faculty Audit", "None", "None", "None", "Create & Notes", "None", "Hold, Cancel, Notes"],
-        ["Dual-Signature Student Exit/TC", "Sign & Seal", "Inventory Sync", "None", "Dues Clearance", "None", "View Only", "Withdrawn", "Digital Sign"]
+        ["Dual-Signature Student Exit/TC", "Sign & Seal", "Inventory Sync", "None", "Dues Clearance", "None", "View Only", "Withdrawn", "Digital Sign"],
+        ["Exit Clearance Admin Rollback", "Rollback to Active", "None", "None", "None", "None", "None", "None", "None"],
+        ["Admissions Follow-up Queue CRM", "Full (Audit)", "None", "None", "None", "Full (Schedule & Call)", "None", "None", "None"]
     ]
     t = doc.add_table(rows=1, cols=9)
     format_table(t, rbac_widths, rbac_headers, rbac_data, header_bg="0284C7")
@@ -248,37 +253,37 @@ def generate_doc():
     add_heading(doc, "4. Detailed Functional Requirements by Role", level=1)
     
     add_heading(doc, "4.1 Student Portal & Mobile App", level=2)
-    doc.add_paragraph("• Live Classroom Cockpit (LMS): Direct in-browser LiveKit WebRTC connection with active speaker spotlighting and screen sharing.\n"
-                      "• Dynamic 10-Minute Auto-Attendance Tracker: Background telemetry logs attendance status; period-level statuses auto-excused on approved leave.\n"
+    doc.add_paragraph("• Live Classroom Cockpit & 4-Tier Gatekeeper: Direct LiveKit WebRTC connection with active speaker spotlighting. Evaluates real class start epoch (T0): joins <=10m mark Present, 10-15m mark Late, 15-20m held in Gatekeeper lobby, and >20m locks out with Session Locked (Absent).\n"
+                      "• Period-Wise Subject Attendance Ledger: Real-time visibility into period-level statuses across all subjects; period-level statuses auto-excused on approved leave.\n"
                       "• Dynamic Admit Cards & Financial Fee Hold Gating: Live dynamic hall tickets with designated hall, seat number, chief invigilator, and QR code. Gated with fee resolution banner if student has unpaid arrears.\n"
                       "• Medical Re-Exam Admit Card: Rescheduled hall tickets delivered upon administrative medical approval.\n"
-                      "• Homework Vault & Submission Dropzone: Real-time homework alerts, mobile camera capture upload, and SpeedGrader feedback viewer.\n"
+                      "• Multi-Page Homework Vault & Submission Dropzone: Real-time homework alerts, mobile camera capture upload, and SpeedGrader feedback viewer.\n"
                       "• Sequential Roll Numbering & Multi-Year Ledger: Clean sequential roll numbers without gaps and fully seeded annual fee milestones from Day 1.\n"
                       "• Shared Student Focus Table: Weekly study timetable highlighting weak concepts co-tracked with parents and teachers.")
 
     add_heading(doc, "4.2 Teacher Portal & SpeedGrader", level=2)
     doc.add_paragraph("• Teacher Home Dashboard: Dynamic schedule ticker driven by ClockProvider highlighting active period, homework grading, and invigilation duties.\n"
+                      "• Live Classroom 4-Tier Gatekeeper Cockpit: Integrated LiveKit WebRTC broadcaster with live attendee roster. 1-click controls for Allow (Critical) and Deny (Absent) for students in the 15-20m lobby, plus Auto-Lock Session button.\n"
+                      "• Multi-Page Homework Upload & SpeedGrader Studio: Uploads multi-page PDF homework templates (POST /api/teacher/homework/upload) and evaluates submissions page-by-page (GET /api/teacher/homework-file-pages) with stylus annotations.\n"
                       "• Homework Assignment Dual Fan-Out: Assigns homework with deadline and rubric, auto-dispatching dual alerts to student cohort and parents.\n"
                       "• Automated Morning Absence Alert: Marking a student absent during roll call immediately triggers a critical push alert to the parent with an excused leave deep-link.\n"
-                      "• SpeedGrader Studio (Browser Canvas): 2-pane evaluation workspace displaying student submissions alongside rubrics with freehand vector stylus annotations.\n"
                       "• Conflict-Free Substitution Proxy Injection: Injects proxy cover periods strictly into selected substitute teacher schedules without cross-faculty schedule corruption.\n"
                       "• Curriculum Delivery Check-Off: Logs unit completion directly into PostgreSQL CurriculumPacing, auto-calculating Ahead/On Track/Lagging status.\n"
                       "• PTM Attendance & Summary Notes Governance: Marks teacher/parent attendance and saves meeting summary notes delivered to parent app.")
 
     add_heading(doc, "4.3 Parent Portal & Family Engagement", level=2)
     doc.add_paragraph("• Multi-Student Family Account Switching: Seamless switching between enrolled siblings without re-authenticating via Student.parent_user_id.\n"
-                      "• High-Signal Alert Center: Morning roll call absence warnings, homework assignment deadline reminders, and PTM cancellation notices.\n"
+                      "• High-Signal Alert Center: Morning roll call absence warnings, live class lockout notices (>20m late), homework deadline reminders, and PTM cancellation notices.\n"
                       "• Authentic QR Code Fee Checkout: Dynamic UPI QR code generator (authentic-qr.tsx), instant settlements, counter payment history receipts, and PDF tax receipts.\n"
                       "• Medical Re-Exam Application: Apply for missed examination re-scheduling with attached medical certificate.\n"
                       "• PTM Closed-Loop Booking & Notes: 15-minute slot selector with 5-minute lock timer, cancellation with reason logging, and conference summary notes.")
 
     add_heading(doc, "4.4 Super Admin & Principal Console", level=2)
-    doc.add_paragraph("• Priority Triage Command Center: Real-time Red/Orange/Green priority status indicators with purged inactive transport/inventory categories.\n"
+    doc.add_paragraph("• 100% Live DB Executive Pulse: Consolidates real-time morning vitals queried directly from PostgreSQL (collections, aging tiers, fee waiver queue, and payroll status) with zero static fallbacks.\n"
                       "• Atomic Single-Pass SIS Onboarding: Converts admission leads into enrolled students in a single transaction (sequential roll no, fee milestone seeding, sibling discount, and parent linkage).\n"
-                      "• Student Lifecycle Termination: Transition to Withdrawn status upon exit clearance verification; automatically purged from active rosters.\n"
+                      "• Student Exit Clearance & Administrative Rollback: Dual-signature verification (Parent OTP + Principal Seal) with live fee checks against FeeDefaulter and dynamic hashing (#TC-{id.padStart(4, '0')}-REG). Admin can execute rollback (DELETE /api/admin/exit-clearances/{id}) restoring student to Active status.\n"
                       "• Administrative Override Engine: 5 concrete executive bypass domains enabling Principal to override student leaves, force-close stalled tasks, and decouple exam locks with downstream lockout (403 Forbidden).\n"
-                      "• Dynamic Homeroom Override Cascade: Resolves exact homeroom teacher user ID and dispatches high-priority alert with executive remarks.\n"
-                      "• Four-Eye Payroll Authorization: Principal reviews monthly salary batch computed by Accounts Coordinator and applies executive authorization.")
+                      "• Four-Eye Payroll Authorization & Revision: Reviews monthly salary batch; if discrepancies are found, requests revision with audit remarks before final authorization.")
 
     add_heading(doc, "4.5 Exam Coordinator Portal", level=2)
     doc.add_paragraph("• Atomic Batch Class Exam Scheduling: Schedule all subjects for a class in one atomic transaction, generating batch_id and series_name.\n"
@@ -293,10 +298,11 @@ def generate_doc():
                       "• Dynamic Fee Aging Days Calculation: Real-time days_overdue calculated against current UTC date vs student created_at.\n"
                       "• Bank Reconciliation Auto-Settlement: Reconciling an online payment transaction automatically settles the student's FeeDefaulter balance, marks it Paid upon zero balance, and clears exam holds.\n"
                       "• Physical Counter Collection Engine: Cashier modal for recording manual cash, cheque, Demand Draft, or POS card payments with zero-overpayment guards and row locks.\n"
-                      "• Staff Payroll & LOP Deduction Engine (Maker): Computes monthly payroll cross-referencing staff attendance and approved Loss of Pay (LOP) leaves.")
+                      "• Staff Payroll & LOP Deduction Engine with Granular Slip Revision: Computes monthly payroll cross-referencing LOP leaves. During revision, Accounts Coordinator can patch individual payslips (PATCH /api/finance/payroll/slips/{id}) adjusting LOP days, TDS, and allowances with automated parent batch recalculation prior to resubmission.")
 
     add_heading(doc, "4.7 Admissions Coordinator Portal", level=2)
     doc.add_paragraph("• 24/7 AI Chatbot & Lead Ingestion CRM: Captures incoming parent inquiries and routes high-intent prospects to counselors.\n"
+                      "• Scheduled Follow-Up CRM Engine (AdmissionFollowup): Relational CRM pipeline for scheduling calls, tracking daily reminder queues, and logging call disposition outcomes (Active/Passive).\n"
                       "• Single-Click Atomic SIS Conversion: Converts admitted candidates directly into enrolled students with sequential roll no, fee milestone seeding, and parent_user_id linkage.\n"
                       "• Sibling Linking & Automated Discount Engine: Detects enrolled siblings and applies a 15% tuition fee waiver automatically.\n"
                       "• Secondary Student Dossier: Captures emergency contacts, languages, dietary preferences, and career ambitions into SIS.")
@@ -321,7 +327,9 @@ def generate_doc():
         ["Workflow 5.6: Four-Eye Staff Payroll & LOP", "Accounts (Maker), Principal (Checker), Staff", "Separation of duties; dynamic LOP leave deduction calculation.", "Executive-authorized monthly salary disbursement + itemized payslips."],
         ["Workflow 5.7: Administrative Override Cascade", "Principal, Teacher, Parent, DB Lockout", "Hierarchical bypass; downstream roles locked out (403 Forbidden).", "Executive override stamped in SecurityAuditLog + dual notification cascade."],
         ["Workflow 5.8: Inter-Coord Exam Syllabus Sync", "Academic Coord, Exam Coord, Teacher", "ExamSyncRequest triggered when syllabus lag < 50%; joint resolution.", "Exam dates rescheduled or cut-offs trimmed without student disadvantage."],
-        ["Workflow 5.9: Medical Re-Examination Lifecycle", "Parent, Principal, Exam Coord, Student", "ReExamRequest submitted with medical certificate; Admin approval.", "Dedicated re-exam hall, date, and invigilator assigned; live admit card."]
+        ["Workflow 5.9: Medical Re-Examination Lifecycle", "Parent, Principal, Exam Coord, Student", "ReExamRequest submitted with medical certificate; Admin approval.", "Dedicated re-exam hall, date, and invigilator assigned; live admit card."],
+        ["Workflow 5.10: 4-Tier Live Gatekeeper & Auto-Lock", "Teacher, Student, LiveKit, DB", "Real T0 calculation: <=10m Present, 10-15m Late, 15-20m Lobby, >20m Auto-Lock.", "Dynamic WebRTC attendance without simulators + instant parent absence notice."],
+        ["Workflow 5.11: Four-Eye Payroll Audit Revision", "Accounts (Maker), Admin (Checker), DB", "Admin request-revision -> PATCH /payroll/slips/{id} -> Auto batch recalculate -> Resubmit.", "Granular audit slip adjustments without batch recreation + executive sign-off."]
     ]
     t = doc.add_table(rows=1, cols=4)
     format_table(t, wf_widths, wf_headers, wf_data, header_bg="1E3A8A")

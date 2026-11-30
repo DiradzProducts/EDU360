@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, or_, and_
 from app.core.database import get_db
+from app.core.clock import ClockProvider
 from app.models.models import Exam, ExamSubmission, Student, User, RemedialSprint, FocusTable, QuestionPaper, ExamSchedule, ReportCard, HallTicket, AbsenteeRecord, AdminTask, ExamCandidateAttempt, ProctorTelemetryLog, SecurityAuditLog, ReExamRequest, FeeDefaulter
 from app.core.rbac import require_role
 from app.core.config import settings, get_current_gemini_key, get_current_gemini_model
@@ -122,19 +123,20 @@ async def conclude_exam(
         await db.commit()
     
     # Broadcast to all connected terminals
+    dynamic_conclude_seal = f"SEAL-EX{exam_id}-{datetime.datetime.utcnow().strftime('%H%M')}"
     await surveillance_manager.broadcast("exam_room_8b", {
         "type": "EXAM_ENDED_BY_TEACHER",
         "exam_id": exam_id,
         "teacher_id": req.teacher_id,
         "reason": req.reason,
-        "seal_code": "SEAL-8B-9482",
+        "seal_code": dynamic_conclude_seal,
         "timestamp": datetime.datetime.utcnow().isoformat()
     })
     return {
         "status": "success",
         "message": f"Examination #{exam_id} concluded successfully. All student cameras terminated. 15-minute paper upload gate activated.",
         "exam_id": exam_id,
-        "seal_code": "SEAL-8B-9482",
+        "seal_code": dynamic_conclude_seal,
         "grace_window_minutes": 15
     }
 
@@ -1330,39 +1332,28 @@ def compute_schedule_lifecycle(
     """
     try:
         from datetime import datetime, timedelta
-        now = datetime.now()
+        now = ClockProvider.get_current_time()
 
-        # 1. Authoritative check on explicit session status
+        # 1. Explicit concluded checks
         if session_status and str(session_status).upper() == "CONCLUDED":
             return "CONCLUDED"
-
-        if session_status and str(session_status).upper() == "COMMENCED":
-            return "LIVE"
-
-        if session_status and str(session_status).upper() == "SCHEDULED":
-            return "UPCOMING"
 
         if concluded_at is not None:
             return "CONCLUDED"
 
         clean_date = (exam_date_str or "").strip()
-        
-        if not clean_date:
-            return "UPCOMING"
-            
-        if "today" in clean_date.lower() or "live" in clean_date.lower():
-            target_date = now.date()
-        else:
-            try:
-                target_date = datetime.strptime(clean_date.split("T")[0], "%Y-%m-%d").date()
-            except Exception:
-                target_date = None
-
-        if not target_date:
-            return "UPCOMING"
+        target_date = None
+        if clean_date:
+            if "today" in clean_date.lower() or "live" in clean_date.lower():
+                target_date = now.date()
+            else:
+                try:
+                    target_date = datetime.strptime(clean_date.split("T")[0], "%Y-%m-%d").date()
+                except Exception:
+                    target_date = None
 
         def parse_time(time_str: str, base_date):
-            if not time_str:
+            if not time_str or not base_date:
                 return None
             t_str = time_str.strip().upper()
             for fmt in ("%I:%M %p", "%I:%M%p", "%H:%M", "%I %p"):
@@ -1373,8 +1364,26 @@ def compute_schedule_lifecycle(
                     pass
             return None
 
-        start_dt = parse_time(start_time_str, target_date)
-        end_dt = parse_time(end_time_str, target_date)
+        start_dt = parse_time(start_time_str, target_date) if target_date else None
+        end_dt = parse_time(end_time_str, target_date) if target_date else None
+        if start_dt and not end_dt:
+            end_dt = start_dt + timedelta(hours=3)
+
+        # Auto-expire COMMENCED or SCHEDULED exams once scheduled end_dt has passed
+        if end_dt and now > end_dt:
+            return "CONCLUDED"
+        if target_date and target_date < now.date():
+            return "CONCLUDED"
+
+        # 2. Authoritative check on explicit invigilator session status while within valid window
+        if session_status and str(session_status).upper() == "COMMENCED":
+            return "LIVE"
+
+        if session_status and str(session_status).upper() == "SCHEDULED":
+            return "UPCOMING"
+
+        if not target_date:
+            return "UPCOMING"
 
         if not start_dt:
             if target_date < now.date():
@@ -1382,9 +1391,6 @@ def compute_schedule_lifecycle(
             elif target_date > now.date():
                 return "UPCOMING"
             return "UPCOMING"
-
-        if not end_dt:
-            end_dt = start_dt + timedelta(hours=3)
 
         # Allow grace buffer (10 minutes before start is active for joining)
         ready_dt = start_dt - timedelta(minutes=10)

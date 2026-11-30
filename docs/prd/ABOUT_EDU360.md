@@ -1,7 +1,7 @@
 # ABOUT EDU360 — Master Product Requirements Document (PRD)
 ## Unified Multi-Portal Institutional Management, Live Education, and Student Information System (SIS)
 
-**Document Version:** 3.0 (Production Architecture Baseline — Hardened & Synchronized)  
+**Document Version:** 3.5 (Production Hardened — Live Gatekeeper, Four-Eye Revision & Dynamic Exit Architecture)  
 **Target Segment:** K–12 Education (Nursery to Class 12)  
 **Platforms:** Web Application (Admin, Coordinators, Teachers, Secondary Students) & Mobile Application (Parents, Companion PWA for Students/Teachers)  
 **Target Audience:** Executive Leadership, System Architects, Full-Stack Engineers, UI/UX Designers, QA Engineers  
@@ -18,11 +18,11 @@
 
 EDU360 functions as a **Unified Action & Intelligence System** connecting **Administration, 4 Specialized Coordinators, Teachers, Parents, and Students** around five foundational product principles:
 
-1. **Actionable Management Intelligence:** Highlights *what needs attention today, why it matters, and who needs to take action* via a real-time **Red / Orange / Green Priority Triage Engine** with purged inactive categories.
-2. **Outcome-Oriented Parent Involvement & Tri-Directional Communications:** Eliminates spam via an **anti-spam moving-slider dashboard** on mobile, coupled with a shared **Student Focus Table**, multi-student family switching, and high-signal alerts (morning absence warnings and homework oversight).
-3. **Zero Extra Burden for Teachers:** Automated attendance via **10-minute WebRTC telemetry rule**, period-wise subject attendance auto-excused upon approved leave, curriculum delivery checked off directly into PostgreSQL, homework assignment dual notification fan-out, and SpeedGrader browser canvas evaluation.
-4. **Deterministic Time-Alignment & Governance-First Security:** The entire platform operates against a centralized **ClockProvider** simulation engine, synchronizing timetables, period bells, and exam lifecycles across all 8 portals, backed by HMAC-SHA256 tokens and pessimistic row locks (`SELECT ... FOR UPDATE`).
-5. **Zero-Disruption Atomic SIS Onboarding:** Candidate conversions execute as single-pass transactional inceptions calculating sequential roll numbers, seeding annual fee milestones, linking parent accounts, and auto-populating teacher and exam rosters.
+1. **Actionable Management Intelligence:** Highlights *what needs attention today, why it matters, and who needs to take action* via a real-time **Red / Orange / Green Priority Triage Engine** and a **100% Database-Aggregated Executive Pulse** (live collections, real fee aging tiers, pending waiver counts, live payroll status, and pending exit clearances directly from PostgreSQL).
+2. **Outcome-Oriented Parent Involvement & Tri-Directional Communications:** Eliminates spam via an **anti-spam moving-slider dashboard** on mobile, coupled with a shared **Student Focus Table**, multi-student family switching, and high-signal alerts (morning absence warnings, homework oversight, and late join gatekeeper alerts).
+3. **Zero Extra Burden for Teachers & Real $T_0$ Telemetry:** Automated attendance via a **4-Tier WebRTC Gatekeeper & Auto-Lock Engine** calculated against true PostgreSQL class start timestamps ($T_0$), completely eliminating synthetic sliders and simulators ($\le 10\text{m}$ Present, $10\text{--}15\text{m}$ Late, $15\text{--}20\text{m}$ Gatekeeper Lobby, $>20\text{m}$ Auto-Lock Absent).
+4. **Deterministic Time-Alignment & Governance-First Security:** Centralized **ClockProvider** simulation engine, synchronizing timetables, period bells, and exam lifecycles across all 8 portals, backed by HMAC-SHA256 tokens, four-eye payroll revision loops with granular payslip adjustments (`PATCH /api/finance/payroll/slips/{id}`), and pessimistic row locks (`SELECT ... FOR UPDATE`).
+5. **Zero-Disruption Atomic SIS Onboarding & Reversible Exit Lifecycle:** Candidate conversions execute as single-pass transactional inceptions calculating sequential roll numbers, seeding annual fee milestones, linking parent accounts, and auto-populating rosters. For student exits, the system enforces authentic fee verification against `FeeDefaulter`, generates dynamic SHA-256 document certificates (`#TC-{id.padStart(4, '0')}-REG`), and provides an **Administrative Rollback Engine** (`DELETE /api/admin/exit-clearances/{id}`) that cleanly restores student status back to `Active`.
 
 ---
 
@@ -32,14 +32,14 @@ EDU360 follows a **Role-Optimized Platform Strategy** tailored to ergonomic work
 
 | User Role | Route / Portal | Primary Platform | Secondary Platform | Operational Rationale |
 | :--- | :--- | :--- | :--- | :--- |
-| **Super Admin / Principal** | `/admin` | **Web App (Desktop 1080p+)** | Mobile Web (Urgent alerts only) | High-density priority triage, institutional task delegation, statutory document vault locking, medical re-exam adjudication, and administrative overrides. |
+| **Super Admin / Principal** | `/admin` | **Web App (Desktop 1080p+)** | Mobile Web (Urgent alerts only) | 100% Live DB Executive pulse, institutional task delegation, statutory document vault locking, medical re-exam adjudication, and administrative overrides/rollbacks. |
 | **Academic Coordinator** | `/academic_coordinator` | **Web App (Desktop/Laptop)** | Tablet Web | Curriculum pacing audit, conflict-free teacher timetable substitutions, faculty workload balancing, and inter-coordinator exam-syllabus sync. |
 | **Exam Coordinator** | `/exam_coordinator` | **Web App (Desktop/Laptop)** | Tablet Web | Atomic batch class exam scheduling, hall deployment, seat allocation, financial clearance gating, dynamic admit cards, and re-exam scheduling. |
-| **Accounts Coordinator** | `/accounts_coordinator` | **Web App (Desktop/Laptop)** | Tablet Web | Real-time 3-tier fee aging, authentic counter cash/cheque collection, fee structures, online bank reconciliation, and monthly staff payroll with LOP deductions (Maker). |
-| **Admissions Coordinator** | `/admissions_coordinator` | **Web App (Desktop/Laptop)** | Mobile App / Tablet | 24/7 AI chatbot lead capture CRM, follow-up call tracking, and 1-click atomic conversion into SIS profiles with sibling discounts (15%) and parent-user linkage. |
-| **Teachers** | `/teacher` | **Web App (Desktop/Laptop)** | Mobile App / Tablet | Desktop displays optimal for LiveKit classroom hosting, browser SpeedGrader annotation, homework assignment fan-out, PTM attendance & summary notes, and categorized staff leave. |
+| **Accounts Coordinator** | `/accounts_coordinator` | **Web App (Desktop/Laptop)** | Tablet Web | Real-time 3-tier fee aging, authentic counter cash/cheque collection, fee structures, online bank reconciliation, and monthly staff payroll with LOP deductions and slip revision (Maker). |
+| **Admissions Coordinator** | `/admissions_coordinator` | **Web App (Desktop/Laptop)** | Mobile App / Tablet | 24/7 AI chatbot lead capture CRM, relational follow-up call tracking (`AdmissionFollowup`), and 1-click atomic conversion into SIS profiles with sibling discounts (15%). |
+| **Teachers** | `/teacher` | **Web App (Desktop/Laptop)** | Mobile App / Tablet | Desktop displays optimal for LiveKit classroom hosting with 4-Tier Gatekeeper, multi-page SpeedGrader annotation, homework assignment fan-out, and staff leave. |
 | **Parents** | `/parent` | **Mobile App (Android / iOS)** | Responsive Web | Mobile-first for on-the-go push notifications, multi-child family switching, 1-tap UPI fee payments with authentic QR codes, morning absence alerts, and PTM booking. |
-| **Students (Secondary)** | `/student` | **Web App (Desktop/Laptop)** | Mobile App / Tablet (PWA) | Full-width displays for distraction-free LiveKit classes, digital notes, dynamic admit cards with seating details, online exams, and homework uploads. |
+| **Students (Secondary)** | `/student` | **Web App (Desktop/Laptop)** | Mobile App / Tablet (PWA) | Full-width displays for distraction-free LiveKit classes with gatekeeper lobby, digital notes, dynamic admit cards with seating details, online exams, and multi-page homework uploads. |
 
 ---
 
@@ -51,7 +51,7 @@ EDU360 follows a **Role-Optimized Platform Strategy** tailored to ergonomic work
 > 3. **Secondary Profile Lock**: Only authenticated students (`role='student'`) may edit their secondary extracurricular profile and 2nd guardian emergency details.
 
 | Module / System Capability | Super Admin / Principal | Academic Coordinator | Exam Coordinator | Accounts Coordinator | Admissions Coordinator | Teacher | Student | Parent |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Institutional Priority Triage & Tasks** | **Full (Executive)** | View / Action | View / Action | View / Action | View / Action | None | None | None |
 | **SIS Official Document Vault Control** | **Full (Exclusive)** | View Only | View Only | View Only | View Only | View Only | View Only | View Only |
 | **Administrative Override Engine** | **Full (Tier-3 Bypass)**| None | None | None | None | None | None | None |
@@ -69,19 +69,24 @@ EDU360 follows a **Role-Optimized Platform Strategy** tailored to ergonomic work
 | **Bank Reconcile Ledger Auto-Settlement**| Full (Audit) | None | None | **Reconcile Ledger**| None | None | View Receipt| **Scan & Pay** |
 | **Staff Payroll & LOP Deductions** | **Authorize (Checker)**| Workload Sync| None | **Draft Batch (Maker)**| None | View Payslip | None | None |
 | **Live Online Class Hosting (WebRTC)** | Full (Audit) | Monitor Class | None | None | None | **Full (Host)** | Join / Replay | None |
-| **Auto-Attendance (10-Min Rule)** | Full (Audit) | View Register | None | None | None | **Live Roster** | Status Stamp | View Child |
+| **Live WebRTC 4-Tier Gatekeeper & Auto-Lock** | Full (Audit) | None | None | None | None | **Gatekeeper Control**| Lobby / Locked | Alert on Lock |
+| **Auto-Attendance (Real T0 Telemetry)**| Full (Audit) | View Register | None | None | None | **Live Roster** | Status Stamp | View Child |
 | **Morning Absence Critical Alert** | Full (Audit) | None | None | None | None | **Trigger Alert**| Status Stamp | **Receive Alert**|
 | **SpeedGrader Inline Canvas Correction** | Full (Audit) | Audit Pacing | None | None | None | **Grade & Mark** | Submit / View| View Child |
+| **Multi-Page Homework Ingestion & Canvas**| Full (Audit) | None | None | None | None | **Multi-Page Upload**| Multi-Page Submit| View Annotated|
 | **Staff Leave (CL/SL/EL/LOP) Application**| **Approve / Reject** | Substitute Match| None | Payroll LOP Sync | None | **Apply / Track**| None | None |
 | **PTM Slot Concurrency Booking (Locks)**| Full (Audit) | Faculty Audit | None | None | None | **Create Slots** | None | **Hold & Book** |
 | **PTM Completion & Notes Governance** | Full (Audit) | **Attendance Audit**| None | None | None | **Mark & Summary** | None | **Receive Notes**|
 | **Dual-Signature Student Exit / TC** | **Sign & Seal** | Inventory Sync| None | Dues Clearance | None | View Only | View Status | **Digital Sign** |
+| **Exit Clearance Admin Rollback & Reset**| **Rollback to Active**| None | None | None | None | None | None | None |
+| **Staff Payslip Line-Item Revision** | **Request Revision**| None | None | **Adjust Slips (Maker)**| None | View Updated | None | None |
+| **Admissions Follow-up Queue CRM** | Full (Audit) | None | None | None | **Full (Schedule & Call)**| None | None | None |
 
 ---
 
 ## 4. Key System Workflows
 
-*All workflows include detailed Mermaid sequence diagrams and execution matrices in [`docs/prd/PRD.md`](file:///e:/Diradz/EDU360/docs/prd/PRD.md):*
+*All 11 workflows include detailed Mermaid sequence diagrams and execution matrices in [`docs/prd/PRD.md`](file:///e:/Diradz/EDU360/docs/prd/PRD.md):*
 - **Workflow 5.1**: Online Class Auto-Attendance & Morning Absence Parent Alert
 - **Workflow 5.2**: Homework Assignment Fan-Out, Submission & SpeedGrader Studio
 - **Workflow 5.3**: Parent-Teacher Meeting (PTM) Closed-Loop Lifecycle & Attendance Governance
@@ -91,6 +96,8 @@ EDU360 follows a **Role-Optimized Platform Strategy** tailored to ergonomic work
 - **Workflow 5.7**: Administrative Override & Governance Cascade
 - **Workflow 5.8**: Inter-Coordinator Exam & Curriculum Pacing Sync (Academic $\times$ Exam $\times$ Teacher)
 - **Workflow 5.9**: Medical Re-Examination Lifecycle (Parent $\to$ Admin $\to$ Exam Coordinator)
+- **Workflow 5.10**: Live Classroom 4-Tier Gatekeeper & Automated Session Auto-Lock (Real $T_0$ Telemetry)
+- **Workflow 5.11**: Four-Eye Payroll Audit Revision Loop (Admin Reject $\to$ Slip Patch $\to$ Resubmit)
 
 ---
 

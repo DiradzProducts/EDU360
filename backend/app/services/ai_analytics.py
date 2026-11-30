@@ -2,17 +2,20 @@ import datetime
 
 def evaluate_attendance_rule(minutes_elapsed: float) -> tuple[str, str]:
     """
-    10-Minute Auto-Attendance Rule for Online Live Class:
-    - 0 to 10 mins: Automatically Marked PRESENT
-    - > 10 mins: Flagged as LATE (Pending Teacher Approval)
-    - Not joined: ABSENT
+    4-Tier Live Class Attendance Rule (from Teacher Class Start T0):
+    - 0 to 10 mins: Automatically Marked PRESENT (Green)
+    - > 10 to 15 mins: Flagged as LATE (Yellow)
+    - > 15 to 20 mins: Pending Gatekeeper (Teacher Allow -> Critical/Too Late [Red] | Deny -> Absent)
+    - > 20 mins / Not joined: ABSENT (Session Locked)
     """
     if minutes_elapsed <= 10.0:
         return "Present", "Joined on time within 10-minute window"
-    elif minutes_elapsed <= 45.0:
-        return "Late", f"Joined {minutes_elapsed:.1f} mins late (>10 mins rule triggered). Teacher approval required."
+    elif minutes_elapsed <= 15.0:
+        return "Late", f"Joined {minutes_elapsed:.1f} mins late (10-15 min window)."
+    elif minutes_elapsed <= 20.0:
+        return "Pending Gatekeeper", f"Joined {minutes_elapsed:.1f} mins late (15-20 min window). Teacher Allow/Deny required."
     else:
-        return "Absent", "Did not join session within reasonable time window."
+        return "Absent", f"Session locked at +{minutes_elapsed:.1f}m (>20 min cutoff)."
 
 def generate_focus_plan(student_name: str, subject: str, weak_concept: str, current_score: float) -> dict:
     """

@@ -59,6 +59,8 @@ interface EduVideoConferenceModalProps {
   userRole: 'TEACHER' | 'STUDENT' | 'PARENT' | 'INVIGILATOR';
   studentId?: number;
   classId?: number;
+  subjectCode?: string;
+  periodNo?: number;
   studentContextName?: string;
   onAttendanceVerified?: (data?: { minutesElapsed?: number; status?: string }) => void;
 }
@@ -252,6 +254,8 @@ export function EduVideoConferenceModal({
   userRole,
   studentId,
   classId,
+  subjectCode,
+  periodNo,
   studentContextName,
   onAttendanceVerified
 }: EduVideoConferenceModalProps) {
@@ -335,15 +339,18 @@ export function EduVideoConferenceModal({
   useEffect(() => {
     if (!isOpen) return;
 
+    setIsSessionLocked(false);
+    setLockDetails(null);
     let isMounted = true;
     let pollInterval: any = null;
+    let wasRoomLive = false;
 
     async function initRoomLifecycle() {
       if (userRole === 'TEACHER') {
         setIsRoomLive(true);
         setIsWaitingInLobby(false);
         try {
-          await api.startLiveRoom(roomName, userName, 'Mathematics', 'Class 8-B', 'Quadratic Equations: Factorization Method');
+          await api.startLiveRoom(roomName, userName, roomTitle, 'Class 8-B', roomTitle, subjectCode, periodNo, effectiveClassId);
         } catch {}
       } else {
         try {
@@ -355,8 +362,9 @@ export function EduVideoConferenceModal({
               setIsWaitingInLobby(true);
               api.joinLiveRoom(roomName, effectiveStudentId, userName, userRole);
             } else {
+              wasRoomLive = true;
               setIsRoomLive(true);
-              const joinRes = await api.joinLiveRoom(roomName, effectiveStudentId, userName, userRole);
+              const joinRes = await api.joinLiveRoom(roomName, effectiveStudentId, userName, userRole, classId, subjectCode, periodNo);
               if (joinRes?.locked) {
                 setIsSessionLocked(true);
                 setIsWaitingInLobby(false);
@@ -366,6 +374,13 @@ export function EduVideoConferenceModal({
                 });
                 if (onAttendanceVerified) {
                   onAttendanceVerified({ minutesElapsed: joinRes.minutes_elapsed ?? 21, status: 'Absent' });
+                }
+                return;
+              }
+              if (joinRes?.pending_gatekeeper) {
+                setIsWaitingInLobby(true);
+                if (onAttendanceVerified) {
+                  onAttendanceVerified({ minutesElapsed: joinRes.minutes_elapsed ?? 17, status: 'Pending Gatekeeper' });
                 }
                 return;
               }
@@ -399,9 +414,20 @@ export function EduVideoConferenceModal({
             if (isMounted && currentStatus) {
               setRoomDetails(currentStatus);
               setWaitingCount(currentStatus.waiting_students_count || 0);
-              if (currentStatus.is_live && !isRoomLive) {
+              if (!currentStatus.is_live && wasRoomLive) {
+                wasRoomLive = false;
+                setIsRoomLive(false);
+                setIsWaitingInLobby(false);
+                try {
+                  roomRef.current?.disconnect();
+                } catch {}
+                onClose();
+                return;
+              }
+              if (currentStatus.is_live && !wasRoomLive) {
+                wasRoomLive = true;
                 setIsRoomLive(true);
-                const joinRes = await api.joinLiveRoom(roomName, effectiveStudentId, userName, userRole);
+                const joinRes = await api.joinLiveRoom(roomName, effectiveStudentId, userName, userRole, classId, subjectCode, periodNo);
                 if (joinRes?.locked) {
                   setIsSessionLocked(true);
                   setIsWaitingInLobby(false);
@@ -414,7 +440,14 @@ export function EduVideoConferenceModal({
                   }
                   return;
                 }
-                setIsWaitingInLobby(false);
+                if (joinRes?.pending_gatekeeper) {
+                setIsWaitingInLobby(true);
+                if (onAttendanceVerified) {
+                  onAttendanceVerified({ minutesElapsed: joinRes.minutes_elapsed ?? 17, status: 'Pending Gatekeeper' });
+                }
+                return;
+              }
+              setIsWaitingInLobby(false);
                 const elapsed = joinRes?.minutes_elapsed ?? (currentStatus?.elapsed_minutes ?? 0);
                 const isLate = joinRes?.is_late ?? (elapsed > 10.0);
                 const attStatus: 'Present' | 'Late' = isLate ? 'Late' : 'Present';
@@ -505,6 +538,9 @@ export function EduVideoConferenceModal({
           if (isMounted) setRemoteParticipants(Array.from(room.remoteParticipants.values()));
         });
         room.on(RoomEvent.TrackSubscribed, () => {
+          if (isMounted) setRemoteParticipants(Array.from(room.remoteParticipants.values()));
+        });
+        room.on(RoomEvent.TrackPublished, () => {
           if (isMounted) setRemoteParticipants(Array.from(room.remoteParticipants.values()));
         });
         room.on(RoomEvent.TrackUnsubscribed, () => {
@@ -777,7 +813,7 @@ export function EduVideoConferenceModal({
   const totalParticipants = 1 + remoteParticipants.length;
   let gridLayoutClass = 'grid-cols-1 md:grid-cols-2';
   if (totalParticipants === 1) {
-    gridLayoutClass = 'grid-cols-1 max-w-4xl mx-auto w-full';
+    gridLayoutClass = 'grid-cols-1 md:grid-cols-2 max-w-6xl mx-auto w-full items-stretch';
   } else if (totalParticipants === 2) {
     gridLayoutClass = 'grid-cols-1 md:grid-cols-2';
   } else if (totalParticipants <= 4) {
