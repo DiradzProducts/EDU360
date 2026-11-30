@@ -37,10 +37,13 @@ export function ConfirmEnrollmentModal({
   // Intake Documents Verification & Upload State
   const [enrollDocReportCard, setEnrollDocReportCard] = useState<boolean>(true);
   const [reportCardFileName, setReportCardFileName] = useState<string>('');
+  const [reportCardFile, setReportCardFile] = useState<File | null>(null);
   const [enrollDocBirthCert, setEnrollDocBirthCert] = useState<boolean>(true);
   const [birthCertFileName, setBirthCertFileName] = useState<string>('');
+  const [birthCertFile, setBirthCertFile] = useState<File | null>(null);
   const [enrollDocTransferCert, setEnrollDocTransferCert] = useState<boolean>(false);
   const [tcFileName, setTcFileName] = useState<string>('');
+  const [tcFile, setTcFile] = useState<File | null>(null);
   const [tcUndertaking, setTcUndertaking] = useState<boolean>(false);
 
   // Reset or initialize state when enquiry changes or modal opens
@@ -51,10 +54,13 @@ export function ConfirmEnrollmentModal({
       setEnrollPaymentMethod('UPI Transfer');
       setEnrollDocReportCard(true);
       setReportCardFileName('');
+      setReportCardFile(null);
       setEnrollDocBirthCert(true);
       setBirthCertFileName('');
+      setBirthCertFile(null);
       setEnrollDocTransferCert(false);
       setTcFileName('');
+      setTcFile(null);
       setTcUndertaking(false);
       setErrorMessage(null);
     }
@@ -83,33 +89,48 @@ export function ConfirmEnrollmentModal({
         console.warn('Doc status update non-fatal:', docErr);
       }
 
-      // 2. Construct uploaded intake documents list for SIS Registry Vault
+      // 2. Upload real selected intake files & construct SIS Registry Vault items
       const uploadedDocs: DocumentUploadItem[] = [];
 
       if (enrollDocReportCard) {
+        let rcUrl = `/documents/report_card_${docSlug}.pdf`;
+        if (reportCardFile) {
+          const uploaded = await api.uploadOfficialDocumentFile(reportCardFile);
+          rcUrl = uploaded.file_url;
+        }
         uploadedDocs.push({
           title: `Previous Grade Academic Record - ${enquiry.student_name}`,
           doc_type: 'Marks Card',
           filename: reportCardFileName || `report_card_${docSlug}.pdf`,
-          file_url: `/documents/report_card_${docSlug}.pdf`
+          file_url: rcUrl
         });
       }
 
       if (enrollDocBirthCert) {
+        let bcUrl = `/documents/birth_cert_${docSlug}.pdf`;
+        if (birthCertFile) {
+          const uploaded = await api.uploadOfficialDocumentFile(birthCertFile);
+          bcUrl = uploaded.file_url;
+        }
         uploadedDocs.push({
           title: `Government Birth Certificate & Identity Proof - ${enquiry.student_name}`,
           doc_type: 'Birth Certificate',
           filename: birthCertFileName || `birth_cert_${docSlug}.pdf`,
-          file_url: `/documents/birth_cert_${docSlug}.pdf`
+          file_url: bcUrl
         });
       }
 
       if (enrollDocTransferCert) {
+        let tcUrl = `/documents/tc_${docSlug}.pdf`;
+        if (tcFile) {
+          const uploaded = await api.uploadOfficialDocumentFile(tcFile);
+          tcUrl = uploaded.file_url;
+        }
         uploadedDocs.push({
           title: `Transfer Certificate (Incoming TC Deposited) - ${enquiry.student_name}`,
           doc_type: 'Transfer Certificate',
           filename: tcFileName || `tc_${docSlug}.pdf`,
-          file_url: `/documents/tc_${docSlug}.pdf`
+          file_url: tcUrl
         });
       }
 
@@ -309,7 +330,10 @@ export function ConfirmEnrollmentModal({
                             accept=".pdf,.png,.jpg,.jpeg"
                             className="hidden"
                             onChange={(e) => {
-                              if (e.target.files?.[0]) setReportCardFileName(e.target.files[0].name);
+                              if (e.target.files?.[0]) {
+                                setReportCardFileName(e.target.files[0].name);
+                                setReportCardFile(e.target.files[0]);
+                              }
                             }}
                           />
                         </label>
@@ -345,7 +369,10 @@ export function ConfirmEnrollmentModal({
                             accept=".pdf,.png,.jpg,.jpeg"
                             className="hidden"
                             onChange={(e) => {
-                              if (e.target.files?.[0]) setBirthCertFileName(e.target.files[0].name);
+                              if (e.target.files?.[0]) {
+                                setBirthCertFileName(e.target.files[0].name);
+                                setBirthCertFile(e.target.files[0]);
+                              }
                             }}
                           />
                         </label>
@@ -384,7 +411,10 @@ export function ConfirmEnrollmentModal({
                             accept=".pdf,.png,.jpg,.jpeg"
                             className="hidden"
                             onChange={(e) => {
-                              if (e.target.files?.[0]) setTcFileName(e.target.files[0].name);
+                              if (e.target.files?.[0]) {
+                                setTcFileName(e.target.files[0].name);
+                                setTcFile(e.target.files[0]);
+                              }
                             }}
                           />
                         </label>

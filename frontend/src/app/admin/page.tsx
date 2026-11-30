@@ -96,6 +96,7 @@ import {
   RemedialAdminOverview,
   RemedialEarlyWarning,
   PayrollBatchItem,
+  StaffPayslipItem,
   PaymentTransactionItem,
   ExamScheduleItem
 } from '@/lib/types';
@@ -106,6 +107,7 @@ import { ExitClearanceView } from '@/components/exit-clearance-modal';
 import { RoleGuard } from '@/components/role-guard';
 import { UnifiedSISView } from '@/components/unified-sis-view';
 import { ConfirmEnrollmentModal } from '@/components/admissions/confirm-enrollment-modal';
+import { FollowupQueueCard } from '@/components/admissions/followup-queue-card';
 import { Footer } from '@/components/footer';
 import { StudentRemark, getRemarksForStudent } from '@/lib/student-remarks';
 import { useTheme } from '@/lib/theme-context';
@@ -267,6 +269,8 @@ export default function AdminPage() {
   const [rolloverClasses, setRolloverClasses] = useState<AcademicRolloverClass[]>([]);
   const [remedialOverview, setRemedialOverview] = useState<RemedialAdminOverview | null>(null);
   const [notifyingStudentId, setNotifyingStudentId] = useState<number | null>(null);
+  const [remedialObservations, setRemedialObservations] = useState<Record<number, string>>({});
+  const [notifiedRemedialIds, setNotifiedRemedialIds] = useState<Record<number, boolean>>({});
 
   // Substitution Modal State
   const [showSubModal, setShowSubModal] = useState(false);
@@ -280,6 +284,7 @@ export default function AdminPage() {
 
   // Four-Eye Governance: Staff Payroll Batches & Principal Authorization State
   const [adminPayrollBatches, setAdminPayrollBatches] = useState<PayrollBatchItem[]>([]);
+  const [adminPayrollSlips, setAdminPayrollSlips] = useState<StaffPayslipItem[]>([]);
   const [isLoadingPayroll, setIsLoadingPayroll] = useState(false);
   const [isAuthorizingPayroll, setIsAuthorizingPayroll] = useState(false);
   const [isRequestingPayrollRevision, setIsRequestingPayrollRevision] = useState(false);
@@ -343,6 +348,9 @@ export default function AdminPage() {
   const [showInitiateExitModal, setShowInitiateExitModal] = useState(false);
   const [initiateExitStudentId, setInitiateExitStudentId] = useState<number | null>(null);
   const [isInitiatingExit, setIsInitiatingExit] = useState(false);
+  const [studentsLiveLoaded, setStudentsLiveLoaded] = useState(false);
+  const [isLoadingExitStudents, setIsLoadingExitStudents] = useState(false);
+  const [exitStudentsError, setExitStudentsError] = useState<string | null>(null);
 
   // Staff Directory Search & Modal State
   const [staffSearchQuery, setStaffSearchQuery] = useState('');
@@ -359,8 +367,8 @@ export default function AdminPage() {
   const [showIssueLeaveModal, setShowIssueLeaveModal] = useState(false);
   const [issueLeaveStaffName, setIssueLeaveStaffName] = useState('Mrs. Ananya Verma');
   const [issueLeaveCategory, setIssueLeaveCategory] = useState('On-Duty OD');
-  const [issueLeaveFromDate, setIssueLeaveFromDate] = useState('Today, 26 Oct 2026');
-  const [issueLeaveToDate, setIssueLeaveToDate] = useState('Today, 26 Oct 2026');
+  const [issueLeaveFromDate, setIssueLeaveFromDate] = useState(() => `Today, ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`);
+  const [issueLeaveToDate, setIssueLeaveToDate] = useState(() => `Today, ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`);
   const [issueLeavePeriods, setIssueLeavePeriods] = useState('Period 2, Period 3');
   const [issueLeaveSubstitute, setIssueLeaveSubstitute] = useState('Mrs. Neha Roy (TGT Science)');
   const [issueLeaveReason, setIssueLeaveReason] = useState('CBSE Regional Academic Seminar & Science Fair Deputation');
@@ -645,7 +653,7 @@ export default function AdminPage() {
   const [examViewMode, setExamViewMode] = useState<'matrix' | 'cards' | 'grading'>('matrix');
   const [selectedReExamForDrawer, setSelectedReExamForDrawer] = useState<ReExamRequestItem | null>(null);
   const [reExamVenueInput, setReExamVenueInput] = useState<string>('Special Testing Lab 2');
-  const [reExamDateInput, setReExamDateInput] = useState<string>('28 Oct 2026');
+  const [reExamDateInput, setReExamDateInput] = useState<string>(() => new Date(Date.now() + 3 * 86400000).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }));
   const [reExamTimeInput, setReExamTimeInput] = useState<string>('02:00 PM - 05:00 PM');
   const [isSimulationMode, setIsSimulationMode] = useState<boolean>(false);
   const [selectedClassForExceptionDrawer, setSelectedClassForExceptionDrawer] = useState<any | null>(null);
@@ -673,7 +681,7 @@ export default function AdminPage() {
   const [eventSearch, setEventSearch] = useState<string>('');
 
   // Staff Payroll & Compensation States
-  const [selectedPayrollCycle, setSelectedPayrollCycle] = useState<'Oct 2026' | 'Sep 2026' | 'Aug 2026'>('Oct 2026');
+  const [selectedPayrollCycle, setSelectedPayrollCycle] = useState<string>('Nov 2026');
   const [payrollDeptFilter, setPayrollDeptFilter] = useState<string>('ALL');
   const [payrollSearch, setPayrollSearch] = useState<string>('');
   const [selectedPayslipStaff, setSelectedPayslipStaff] = useState<StaffMemberItem | null>(null);
@@ -686,6 +694,33 @@ export default function AdminPage() {
   const [adminRemarkCategory, setAdminRemarkCategory] = useState<'Academic Excellence' | 'Behavioral & Conduct' | 'Special Commendation' | 'Remedial / Focus Area' | 'Sports & Leadership'>('Academic Excellence');
   const [adminRemarkPriority, setAdminRemarkPriority] = useState<'Routine' | 'Commendation' | 'High Attention'>('Routine');
   const [adminRemarkText, setAdminRemarkText] = useState<string>('');
+
+  // Auto-select newest Audit Pending batch (or latest batch) when batches load
+  useEffect(() => {
+    if (adminPayrollBatches.length === 0) return;
+    const pendingBatch = adminPayrollBatches.find(b => b.status === 'Audit Pending');
+    const target = pendingBatch || adminPayrollBatches[0];
+    if (target?.payroll_month) {
+      const parts = target.payroll_month.split(' ');
+      const shortCycle = `${parts[0].slice(0, 3)} ${parts[1] || '2026'}`;
+      setSelectedPayrollCycle(shortCycle);
+    }
+  }, [adminPayrollBatches]);
+
+  // Sync live StaffPayslip rows for the selected payroll cycle
+  useEffect(() => {
+    const cyclePrefix = selectedPayrollCycle.split(' ')[0].toLowerCase();
+    const matched = adminPayrollBatches.find(b =>
+      (b.payroll_month || '').toLowerCase().startsWith(cyclePrefix)
+    );
+    if (!matched) {
+      setAdminPayrollSlips([]);
+      return;
+    }
+    api.getPayrollSlips(matched.id)
+      .then(slips => setAdminPayrollSlips(Array.isArray(slips) ? slips : []))
+      .catch(() => setAdminPayrollSlips([]));
+  }, [adminPayrollBatches, selectedPayrollCycle]);
 
   const handleAddAdminRemark = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1014,11 +1049,15 @@ export default function AdminPage() {
   // Handlers
   const handleNotifyTeacherForRemedial = async (studentId: number, studentName: string) => {
     setNotifyingStudentId(studentId);
+    const customObservation = (remedialObservations[studentId] || '').trim();
+    const messageText = customObservation || `Principal Triage: ${studentName} has unsubmitted rough work on Day 2 for 2+ consecutive days. Immediate check-in and PTM briefing required.`;
     try {
       const res = await api.adminNotifyRemedialTeacher({
         student_id: studentId,
-        note: `Principal Triage: ${studentName} has unsubmitted rough work on Day 2 for 2+ consecutive days. Immediate check-in and PTM briefing required.`
+        message: messageText,
+        note: messageText
       });
+      setNotifiedRemedialIds(prev => ({ ...prev, [studentId]: true }));
       triggerToast(res.message || `Dispatched urgent PTM briefing request for ${studentName} to Class Teacher.`);
     } catch {
       triggerToast(`Notification dispatched to Class Teacher Mrs. Ananya Verma with 12h SLA.`);
@@ -1364,6 +1403,11 @@ export default function AdminPage() {
     ]);
     setTeacherPermissions(updatedPerms);
     setSubstitutions(updatedSubs);
+    try {
+      const bc = new BroadcastChannel('edu360_global_notifications');
+      bc.postMessage({ type: 'TEACHER_LEAVE_APPROVED', status, permId: id });
+      bc.close();
+    } catch {}
     triggerToast(`Teacher permission request marked as ${status}`);
   };
 
@@ -2382,20 +2426,43 @@ export default function AdminPage() {
                                 {' '}· Parent: {warn.parent_name} ({warn.parent_phone})
                               </span>
                             </p>
+
+                            <div className="pt-1">
+                              <input
+                                type="text"
+                                value={remedialObservations[warn.student_id] || ''}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setRemedialObservations(prev => ({ ...prev, [warn.student_id]: val }));
+                                  if (notifiedRemedialIds[warn.student_id]) {
+                                    setNotifiedRemedialIds(prev => ({ ...prev, [warn.student_id]: false }));
+                                  }
+                                }}
+                                placeholder="Add custom observation / instruction for Class Teacher (optional)..."
+                                disabled={notifyingStudentId === warn.student_id}
+                                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 px-3 py-1.5 text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#F97316]/40"
+                              />
+                            </div>
                           </div>
 
                           <button
                             type="button"
                             disabled={notifyingStudentId === warn.student_id}
                             onClick={() => handleNotifyTeacherForRemedial(warn.student_id, warn.name)}
-                            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#F97316] hover:bg-[#EA580C] text-white px-4 py-2 text-xs font-bold transition-colors shadow-xs cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap"
+                            className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition-colors shadow-xs cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap ${
+                              notifiedRemedialIds[warn.student_id]
+                                ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                : 'bg-[#F97316] hover:bg-[#EA580C] text-white'
+                            }`}
                           >
                             {notifyingStudentId === warn.student_id ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            ) : notifiedRemedialIds[warn.student_id] ? (
+                              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                             ) : (
                               <Bell className="h-3.5 w-3.5" aria-hidden="true" />
                             )}
-                            <span>Notify Class Teacher</span>
+                            <span>{notifiedRemedialIds[warn.student_id] ? 'Notified' : 'Notify Class Teacher'}</span>
                           </button>
                         </div>
                       ))}
@@ -2460,6 +2527,14 @@ export default function AdminPage() {
           {/* ===================================================== */}
           {activeTab === 'crm' && (
             <div className="space-y-6">
+              <FollowupQueueCard
+                title="Admissions Follow-up Tracker (Pending & Scheduled)"
+                subtitle="Live Principal/Admin view of scheduled calls and overdue pending follow-ups across Admissions."
+                onUpdated={async () => {
+                  const updated = await api.getEnquiries();
+                  setEnquiries(updated);
+                }}
+              />
               <CRMBoard 
                 enquiries={enquiries}
                 onStageChange={handleEnquiryStageChange}
@@ -3448,7 +3523,7 @@ export default function AdminPage() {
                       <div className="flex items-center gap-2">
                         <span className="h-2 w-2 rounded-full bg-emerald-500" />
                         <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                          Today&apos;s Receipts Ledger (28 Oct 2026)
+                          Today&apos;s Receipts Ledger ({new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })})
                         </span>
                       </div>
                       <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1">
@@ -5171,12 +5246,34 @@ export default function AdminPage() {
                 <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                   <button
                     type="button"
-                    onClick={() => {
-                      setIsDisbursingPayroll(true);
-                      setTimeout(() => {
+                    onClick={async () => {
+                      const cyclePrefix = selectedPayrollCycle.split(' ')[0].toLowerCase();
+                      const activeBatch = adminPayrollBatches.find(b =>
+                        (b.payroll_month || '').toLowerCase().startsWith(cyclePrefix)
+                      );
+                      if (!activeBatch) {
+                        triggerToast(`No payroll batch generated for ${selectedPayrollCycle}.`);
+                        return;
+                      }
+                      if (activeBatch.status === 'Disbursed') {
+                        triggerToast(`${activeBatch.payroll_month} batch is already Disbursed (${activeBatch.bank_batch_ref || 'CMS'}).`);
+                        return;
+                      }
+                      if (activeBatch.status !== 'Approved for Wire') {
+                        triggerToast(`Please click "Authorize for Wire" on ${activeBatch.payroll_month} first.`);
+                        return;
+                      }
+                      try {
+                        setIsDisbursingPayroll(true);
+                        const refCode = `HDFC-CMS-${activeBatch.id}-${new Date().getFullYear()}`;
+                        await api.disbursePayroll(activeBatch.id, { bank_batch_ref: refCode });
+                        await loadAdminPayroll();
+                        triggerToast(`Disbursed ${activeBatch.payroll_month} salary to ${activeBatch.total_staff_count} staff via HDFC CMS (${refCode})!`);
+                      } catch (err: any) {
+                        triggerToast(err?.message || 'Failed to disburse payroll batch.');
+                      } finally {
                         setIsDisbursingPayroll(false);
-                        triggerToast('Successfully dispatched direct NEFT salary transfer to 42 faculty accounts via HDFC CMS!');
-                      }, 1200);
+                      }
                     }}
                     disabled={isDisbursingPayroll}
                     className="flex items-center gap-2 rounded-xl bg-primary hover:opacity-95 text-primary-foreground px-4 py-2 text-xs font-bold shadow-sm transition-all cursor-pointer active:scale-95 disabled:opacity-50"
@@ -5186,7 +5283,36 @@ export default function AdminPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => triggerToast('Exported October 2026 Salary CMS Ledger (CSV)')}
+                    onClick={() => {
+                      const headers = ['Staff Name', 'Role', 'Department', 'Account No', 'IFSC', 'Basic Pay', 'Gross', 'Deductions', 'Net Pay', 'Status'];
+                      const rows = adminPayrollSlips.length > 0
+                        ? adminPayrollSlips.map(s => [
+                            s.staff_name,
+                            s.role_designation,
+                            s.department,
+                            s.bank_account_no,
+                            s.bank_ifsc,
+                            s.basic_salary,
+                            s.gross_earnings,
+                            s.total_deductions,
+                            s.net_salary,
+                            s.disbursement_status,
+                          ])
+                        : staffMembers.map(m => [
+                            m.name,
+                            m.role,
+                            m.department || 'Academics',
+                            `501004${String(m.id).padStart(4, '0')}9821`,
+                            'HDFC0001824',
+                            m.salary || 65000,
+                            m.salary || 65000,
+                            0,
+                            m.salary || 65000,
+                            'Pending',
+                          ]);
+                      exportToCsv(`EDU360_Bank_CMS_${selectedPayrollCycle.replace(/\s+/g, '_')}.csv`, headers, rows);
+                      triggerToast(`Exported ${selectedPayrollCycle} Salary CMS Ledger (${rows.length} rows)`);
+                    }}
                     className="flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 px-3.5 py-2 text-xs font-bold transition-all cursor-pointer shadow-xs"
                   >
                     <Download className="h-3.5 w-3.5 text-slate-500" />
@@ -5195,82 +5321,176 @@ export default function AdminPage() {
                 </div>
               </div>
 
-              {/* Monthly Payroll Strategic KPI Cards */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="p-4.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs relative overflow-hidden">
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-[11px] uppercase font-bold tracking-wider text-slate-500 dark:text-slate-400">Gross Monthly Outflow</span>
-                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">Liability</span>
-                  </div>
-                  <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">
-                    ₹28,50,000
-                  </div>
-                  <div className="mt-2 text-xs text-slate-500 flex items-center justify-between">
-                    <span>44 Full-Time Faculty &amp; Staff</span>
-                    <span className="font-semibold text-slate-700 dark:text-slate-300">October 2026 Cycle</span>
-                  </div>
-                  <div className="mt-2.5 w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
-                    <div className="bg-primary h-1.5 rounded-full" style={{ width: '100%' }} />
-                  </div>
-                </div>
+              {/* Monthly Payroll Strategic KPI Cards (Live Selected Batch & Slips) */}
+              {(() => {
+                const cyclePrefix = selectedPayrollCycle.split(' ')[0].toLowerCase();
+                const activeBatch = adminPayrollBatches.find(b =>
+                  (b.payroll_month || '').toLowerCase().startsWith(cyclePrefix)
+                );
+                const liveGross = activeBatch ? Number(activeBatch.gross_total || 0) : 0;
+                const liveNet = activeBatch ? Number(activeBatch.net_payable || 0) : 0;
+                const liveDed = activeBatch ? Number(activeBatch.total_deductions || 0) : 0;
+                const liveLop = adminPayrollSlips.reduce((acc, s) => acc + Number(s.loss_of_pay_deduction || 0), 0);
+                const lopStaffCount = adminPayrollSlips.filter(s => Number(s.loss_of_pay_deduction || 0) > 0).length;
+                const disbursedCount = adminPayrollSlips.filter(s => s.disbursement_status === 'Disbursed').length;
+                const pendingCount = Math.max(0, (activeBatch?.total_staff_count || adminPayrollSlips.length) - disbursedCount);
+                const clearedPct = activeBatch && activeBatch.total_staff_count > 0
+                  ? Math.round((disbursedCount / activeBatch.total_staff_count) * 100)
+                  : 0;
+                const dedPct = liveGross > 0 ? Math.min(100, Math.round((liveDed / liveGross) * 1000) / 10) : 0;
 
-                <div className="p-4.5 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/20 dark:bg-emerald-950/10 shadow-xs relative overflow-hidden">
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-[11px] uppercase font-bold tracking-wider text-emerald-700 dark:text-emerald-400">Net Disbursed Take-Home</span>
-                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300">
-                      95.5% Cleared
-                    </span>
-                  </div>
-                  <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
-                    ₹26,20,000
-                  </div>
-                  <div className="mt-2 text-xs text-emerald-700/80 dark:text-emerald-400/80 flex items-center justify-between font-medium">
-                    <span>42 Disbursed via Direct NEFT</span>
-                    <span>2 Pending Audit</span>
-                  </div>
-                  <div className="mt-2.5 w-full bg-emerald-100 dark:bg-emerald-900/30 rounded-full h-1.5 overflow-hidden">
-                    <div className="bg-emerald-500 h-1.5 rounded-full" style={{ width: '95.5%' }} />
-                  </div>
-                </div>
+                return (
+                  <>
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                      <div className="p-4.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs relative overflow-hidden">
+                        <div className="flex items-center justify-between mb-1.5">
+                          <span className="text-[11px] uppercase font-bold tracking-wider text-slate-500 dark:text-slate-400">Gross Monthly Outflow</span>
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">Liability</span>
+                        </div>
+                        <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">
+                          ₹{liveGross.toLocaleString('en-IN')}
+                        </div>
+                        <div className="mt-2 text-xs text-slate-500 flex items-center justify-between">
+                          <span>{activeBatch?.total_staff_count || 0} Staff in Batch</span>
+                          <span className="font-semibold text-slate-700 dark:text-slate-300">{selectedPayrollCycle} Cycle</span>
+                        </div>
+                        <div className="mt-2.5 w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
+                          <div className="bg-primary h-1.5 rounded-full" style={{ width: activeBatch ? '100%' : '0%' }} />
+                        </div>
+                      </div>
 
-                <div className="p-4.5 rounded-2xl bg-white dark:bg-slate-900 border border-purple-200 dark:border-purple-900/60 bg-purple-50/20 dark:bg-purple-950/10 shadow-xs relative overflow-hidden">
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-[11px] uppercase font-bold tracking-wider text-purple-700 dark:text-purple-400">Statutory Deductions</span>
-                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-purple-100 dark:bg-purple-900/60 text-purple-800 dark:text-purple-300">
-                      EPF &amp; TDS
-                    </span>
-                  </div>
-                  <div className="text-2xl font-black text-purple-600 dark:text-purple-400 tabular-nums">
-                    ₹2,30,000
-                  </div>
-                  <div className="mt-2 text-xs text-purple-700/80 dark:text-purple-400/80 flex items-center justify-between font-medium">
-                    <span>EPF 12% + Prof Tax ₹200 + TDS</span>
-                    <span className="text-purple-600">100% Compliant</span>
-                  </div>
-                  <div className="mt-2.5 w-full bg-purple-100 dark:bg-purple-900/30 rounded-full h-1.5 overflow-hidden">
-                    <div className="bg-purple-500 h-1.5 rounded-full" style={{ width: '8.1%' }} />
-                  </div>
-                </div>
+                      <div className="p-4.5 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/20 dark:bg-emerald-950/10 shadow-xs relative overflow-hidden">
+                        <div className="flex items-center justify-between mb-1.5">
+                          <span className="text-[11px] uppercase font-bold tracking-wider text-emerald-700 dark:text-emerald-400">Net Wire Payable</span>
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300">
+                            {clearedPct}% Disbursed
+                          </span>
+                        </div>
+                        <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
+                          ₹{liveNet.toLocaleString('en-IN')}
+                        </div>
+                        <div className="mt-2 text-xs text-emerald-700/80 dark:text-emerald-400/80 flex items-center justify-between font-medium">
+                          <span>{disbursedCount} Disbursed</span>
+                          <span>{pendingCount} Pending</span>
+                        </div>
+                        <div className="mt-2.5 w-full bg-emerald-100 dark:bg-emerald-900/30 rounded-full h-1.5 overflow-hidden">
+                          <div className="bg-emerald-500 h-1.5 rounded-full" style={{ width: `${clearedPct}%` }} />
+                        </div>
+                      </div>
 
-                <div className="p-4.5 rounded-2xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/60 bg-amber-50/20 dark:bg-amber-950/10 shadow-xs relative overflow-hidden">
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-[11px] uppercase font-bold tracking-wider text-amber-700 dark:text-amber-400">Leave LOP Adjustments</span>
-                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-300">
-                      Auto-Synced
-                    </span>
-                  </div>
-                  <div className="text-2xl font-black text-amber-600 dark:text-amber-400 tabular-nums">
-                    -₹45,000
-                  </div>
-                  <div className="mt-2 text-xs text-amber-700/80 dark:text-amber-400/80 flex items-center justify-between font-medium">
-                    <span>2 Faculty with Unapproved Leave</span>
-                    <span>Live Quota Sync</span>
-                  </div>
-                  <div className="mt-2.5 w-full bg-amber-100 dark:bg-amber-900/30 rounded-full h-1.5 overflow-hidden">
-                    <div className="bg-amber-500 h-1.5 rounded-full" style={{ width: '100%' }} />
-                  </div>
-                </div>
-              </div>
+                      <div className="p-4.5 rounded-2xl bg-white dark:bg-slate-900 border border-purple-200 dark:border-purple-900/60 bg-purple-50/20 dark:bg-purple-950/10 shadow-xs relative overflow-hidden">
+                        <div className="flex items-center justify-between mb-1.5">
+                          <span className="text-[11px] uppercase font-bold tracking-wider text-purple-700 dark:text-purple-400">Statutory Deductions</span>
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-purple-100 dark:bg-purple-900/60 text-purple-800 dark:text-purple-300">
+                            EPF &amp; TDS
+                          </span>
+                        </div>
+                        <div className="text-2xl font-black text-purple-600 dark:text-purple-400 tabular-nums">
+                          ₹{liveDed.toLocaleString('en-IN')}
+                        </div>
+                        <div className="mt-2 text-xs text-purple-700/80 dark:text-purple-400/80 flex items-center justify-between font-medium">
+                          <span>EPF 12% + PT ₹200 + TDS</span>
+                          <span className="text-purple-600">{dedPct}%</span>
+                        </div>
+                        <div className="mt-2.5 w-full bg-purple-100 dark:bg-purple-900/30 rounded-full h-1.5 overflow-hidden">
+                          <div className="bg-purple-500 h-1.5 rounded-full" style={{ width: `${dedPct}%` }} />
+                        </div>
+                      </div>
+
+                      <div className="p-4.5 rounded-2xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/60 bg-amber-50/20 dark:bg-amber-950/10 shadow-xs relative overflow-hidden">
+                        <div className="flex items-center justify-between mb-1.5">
+                          <span className="text-[11px] uppercase font-bold tracking-wider text-amber-700 dark:text-amber-400">Leave LOP Adjustments</span>
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-300">
+                            Auto-Synced
+                          </span>
+                        </div>
+                        <div className="text-2xl font-black text-amber-600 dark:text-amber-400 tabular-nums">
+                          -₹{liveLop.toLocaleString('en-IN')}
+                        </div>
+                        <div className="mt-2 text-xs text-amber-700/80 dark:text-amber-400/80 flex items-center justify-between font-medium">
+                          <span>{lopStaffCount} Faculty with LOP</span>
+                          <span>Live Leave Sync</span>
+                        </div>
+                        <div className="mt-2.5 w-full bg-amber-100 dark:bg-amber-900/30 rounded-full h-1.5 overflow-hidden">
+                          <div className="bg-amber-500 h-1.5 rounded-full" style={{ width: liveLop > 0 ? '100%' : '0%' }} />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Principal Four-Eye Payroll Authorization Card */}
+                    {activeBatch && (
+                      <div className={`rounded-2xl border p-4 sm:p-5 shadow-xs space-y-3 ${
+                        activeBatch.status === 'Audit Pending'
+                          ? 'border-amber-300 bg-amber-50/60 dark:border-amber-800 dark:bg-amber-950/25'
+                          : activeBatch.status === 'Approved for Wire'
+                          ? 'border-blue-200 bg-blue-50/50 dark:border-blue-800 dark:bg-blue-950/20'
+                          : activeBatch.status === 'Disbursed'
+                          ? 'border-emerald-200 bg-emerald-50/50 dark:border-emerald-800 dark:bg-emerald-950/20'
+                          : 'border-rose-200 bg-rose-50/50 dark:border-rose-800 dark:bg-rose-950/20'
+                      }`}>
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-sm font-black text-slate-900 dark:text-white">
+                                Batch: {activeBatch.payroll_month}
+                              </span>
+                              <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                                activeBatch.status === 'Audit Pending'
+                                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/70 dark:text-amber-200'
+                                  : activeBatch.status === 'Approved for Wire'
+                                  ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/70 dark:text-blue-200'
+                                  : activeBatch.status === 'Disbursed'
+                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/70 dark:text-emerald-200'
+                                  : 'bg-rose-100 text-rose-800 dark:bg-rose-900/70 dark:text-rose-200'
+                              }`}>
+                                {activeBatch.status}
+                              </span>
+                              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                                {activeBatch.total_staff_count} Personnel &bull; Net ₹{Number(activeBatch.net_payable || 0).toLocaleString('en-IN')}
+                              </span>
+                            </div>
+                            {activeBatch.notes && (
+                              <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">{activeBatch.notes}</p>
+                            )}
+                          </div>
+
+                          {(activeBatch.status === 'Audit Pending' || activeBatch.status === 'Revision Requested') && (
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                disabled={isRequestingPayrollRevision}
+                                onClick={() => handleRequestPayrollRevision(activeBatch.id)}
+                                className="px-3.5 py-2 rounded-xl border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 hover:bg-rose-50 text-xs font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                {isRequestingPayrollRevision ? 'Sending...' : 'Request Revision'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isAuthorizingPayroll}
+                                onClick={() => handlePrincipalAuthorizeBatch(activeBatch.id)}
+                                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                <span>{isAuthorizingPayroll ? 'Authorizing...' : 'Authorize for Wire'}</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        {(activeBatch.status === 'Audit Pending' || activeBatch.status === 'Revision Requested') && (
+                          <input
+                            type="text"
+                            value={principalAuthNotes}
+                            onChange={(e) => setPrincipalAuthNotes(e.target.value)}
+                            placeholder="Principal executive audit remarks..."
+                            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                          />
+                        )}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
 
               {/* Filter, Search & Payroll Cycle Ribbon */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
@@ -5286,20 +5506,34 @@ export default function AdminPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {/* Cycle Selector */}
+                  {/* Dynamic Cycle Selector from DB Batches */}
                   <div className="flex items-center rounded-xl bg-slate-100 dark:bg-slate-800 p-1 border border-slate-200 dark:border-slate-700">
-                    {(['Oct 2026', 'Sep 2026', 'Aug 2026'] as const).map(cycle => (
+                    {(adminPayrollBatches.length > 0
+                      ? adminPayrollBatches.map(b => {
+                          const pts = (b.payroll_month || '').split(' ');
+                          return {
+                            label: `${pts[0].slice(0, 3)} ${pts[1] || '2026'}`,
+                            isPending: b.status === 'Audit Pending',
+                          };
+                        })
+                      : [
+                          { label: 'Nov 2026', isPending: false },
+                          { label: 'Oct 2026', isPending: false },
+                          { label: 'Sep 2026', isPending: false },
+                        ]
+                    ).map(({ label: cycle, isPending }) => (
                       <button
                         key={cycle}
                         type="button"
                         onClick={() => setSelectedPayrollCycle(cycle)}
-                        className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                        className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
                           selectedPayrollCycle === cycle
                             ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                             : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
                         }`}
                       >
-                        {cycle}
+                        {isPending && <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />}
+                        <span>{cycle}</span>
                       </button>
                     ))}
                   </div>
@@ -5360,15 +5594,25 @@ export default function AdminPage() {
                           return matchDept && matchSearch;
                         })
                         .map((staff) => {
-                          const basic = staff.salary || 65000;
-                          const hra = Math.round(basic * 0.2);
-                          const da = Math.round(basic * 0.1);
-                          const epf = Math.round(basic * 0.12);
-                          const tax = Math.round(basic * 0.05);
-                          const lop = staff.id === 3 ? 2500 : 0; // example LOP
-                          const deductions = epf + tax + lop;
-                          const net = basic + hra + da - deductions;
-                          const isDisbursed = staff.id !== 4; // example pending check
+                          const cyclePrefix = selectedPayrollCycle.split(' ')[0].toLowerCase();
+                          const matchedBatch = adminPayrollBatches.find(b =>
+                            (b.payroll_month || '').toLowerCase().startsWith(cyclePrefix)
+                          );
+                          const slip = adminPayrollSlips.find(
+                            sl => sl.staff_id === staff.id || sl.staff_name.toLowerCase() === staff.name.toLowerCase()
+                          );
+                          const basic = slip ? slip.basic_salary : (staff.salary || 65000);
+                          const hra = slip ? slip.hra_allowance : Math.round(basic * 0.2);
+                          const da = slip ? slip.special_allowance : Math.round(basic * 0.1);
+                          const epf = slip ? slip.provident_fund : Math.round(basic * 0.12);
+                          const tax = slip ? slip.income_tax_tds : Math.round(basic * 0.05);
+                          const lop = slip ? slip.loss_of_pay_deduction : 0;
+                          const deductions = slip ? slip.total_deductions : (epf + tax + lop);
+                          const net = slip ? slip.net_salary : (basic + hra + da - deductions);
+                          const isDisbursed = slip?.disbursement_status === 'Disbursed' || matchedBatch?.status === 'Disbursed';
+                          const statusLabel = slip
+                            ? (isDisbursed ? 'NEFT Disbursed' : (matchedBatch?.status || slip.disbursement_status || 'Pending'))
+                            : (matchedBatch ? 'Not in Batch' : 'Not Generated');
 
                           return (
                             <tr key={staff.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors">
@@ -5423,7 +5667,7 @@ export default function AdminPage() {
                                     : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
                                 }`}>
                                   <span className={`h-1.5 w-1.5 rounded-full ${isDisbursed ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-                                  {isDisbursed ? 'NEFT Disbursed' : 'Under Audit Review'}
+                                  {statusLabel}
                                 </span>
                               </td>
 
@@ -7481,18 +7725,6 @@ export default function AdminPage() {
                     <Clock className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
                     <span>Teacher Leaves Queue</span>
                   </button>
-                  <button
-                    onClick={handleAutoResolveSubstitutions}
-                    disabled={unassignedSubCount === 0}
-                    className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold shadow-sm transition-all cursor-pointer ${
-                      unassignedSubCount === 0
-                        ? 'bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
-                        : 'bg-violet-600 hover:bg-violet-700 text-white'
-                    }`}
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    <span>Auto-Resolve Free Faculty Matrix</span>
-                  </button>
                 </div>
               </div>
 
@@ -8147,12 +8379,28 @@ export default function AdminPage() {
                 <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                   <button
 
-                    onClick={() => {
-                      if (!initiateExitStudentId && studentsList.length > 0) {
-                        const candidate = studentsList.find(s => s.id === 32) || studentsList.find(s => s.status !== 'Withdrawn');
-                        if (candidate) setInitiateExitStudentId(candidate.id);
-                      }
+                    onClick={async () => {
                       setShowInitiateExitModal(true);
+                      setIsLoadingExitStudents(true);
+                      setExitStudentsError(null);
+                      try {
+                        const liveStudents = await api.getStudentsStrict();
+                        setStudentsList(liveStudents);
+                        setStudentsLiveLoaded(true);
+                        const activeLive = liveStudents.filter(
+                          s => s.status !== 'Withdrawn' && s.status !== 'Exit / TC Processing' && !exitClearances.some(ec => ec.student_id === s.id)
+                        );
+                        const currentValid = activeLive.some(s => s.id === initiateExitStudentId);
+                        if (!currentValid) {
+                          const candidate = activeLive.find(s => s.id === 32) || activeLive[0];
+                          setInitiateExitStudentId(candidate ? candidate.id : null);
+                        }
+                      } catch {
+                        setStudentsLiveLoaded(false);
+                        setExitStudentsError('Unable to load live student roster. Please retry before initiating clearance.');
+                      } finally {
+                        setIsLoadingExitStudents(false);
+                      }
                     }}
                     className="flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-1.5 text-xs font-bold shadow-xs cursor-pointer transition-all"
                   >
@@ -8339,7 +8587,30 @@ export default function AdminPage() {
                     return matchSearch && matchFilter;
                   })
                   .map(clearance => (
-                    <div key={clearance.id} className="relative group">
+                    <div key={clearance.id} className="relative group space-y-2">
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await api.resetExitClearance(clearance.id);
+                              const [updated, liveStudents] = await Promise.all([
+                                api.getExitClearances(),
+                                api.getStudentsStrict().catch(() => studentsList),
+                              ]);
+                              setExitClearances(updated);
+                              if (Array.isArray(liveStudents)) setStudentsList(liveStudents);
+                              triggerToast(`↺ Exit clearance undone for ${clearance.student_name}. Ready for fresh initiation.`);
+                            } catch (err: any) {
+                              triggerToast(err?.message || 'Failed to undo exit clearance');
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 hover:bg-rose-100 text-rose-700 dark:text-rose-300 px-2.5 py-1 text-[11px] font-bold cursor-pointer transition-colors"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          <span>Undo / Reset Initiation</span>
+                        </button>
+                      </div>
                       <ExitClearanceView
                         clearance={clearance}
                         role="admin"
@@ -8465,17 +8736,36 @@ export default function AdminPage() {
                     </label>
                     <select
                       value={initiateExitStudentId || ''}
+                      disabled={isLoadingExitStudents || !studentsLiveLoaded}
                       onChange={(e) => setInitiateExitStudentId(Number(e.target.value))}
-                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium disabled:opacity-60"
                     >
-                      {studentsList
-                        .filter(s => s.status !== 'Withdrawn')
-                        .map(s => (
-                          <option key={s.id} value={s.id}>
-                            {s.name} ({s.class_name}-{s.section} &bull; Roll #{s.roll_no}) {s.id === 32 ? '★ Rohan Deshmukh (Test Candidate)' : ''}
-                          </option>
-                        ))}
+                      {isLoadingExitStudents ? (
+                        <option value="">Loading live student roster...</option>
+                      ) : !studentsLiveLoaded ? (
+                        <option value="">Live student roster unavailable</option>
+                      ) : studentsList.filter(s => s.status !== 'Withdrawn' && s.status !== 'Exit / TC Processing' && !exitClearances.some(ec => ec.student_id === s.id)).length === 0 ? (
+                        <option value="">All active students already have Exit Clearances (use Undo / Reset to re-test)</option>
+                      ) : (
+                        studentsList
+                          .filter(s => s.status !== 'Withdrawn' && s.status !== 'Exit / TC Processing' && !exitClearances.some(ec => ec.student_id === s.id))
+                          .map(s => {
+                            const cls = (s.class_name || '').trim();
+                            const sec = (s.section || '').trim();
+                            const classLabel = !sec || cls.toLowerCase().endsWith(`-${sec.toLowerCase()}`) || cls.toLowerCase().endsWith(` ${sec.toLowerCase()}`)
+                              ? cls
+                              : `${cls}-${sec}`;
+                            return (
+                              <option key={s.id} value={s.id}>
+                                {s.name} ({classLabel} &bull; Roll #{s.roll_no}) {s.id === 32 ? '★ Rohan Deshmukh (Test Candidate)' : ''}
+                              </option>
+                            );
+                          })
+                      )}
                     </select>
+                    {exitStudentsError && (
+                      <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">{exitStudentsError}</p>
+                    )}
                   </div>
 
                   <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400 space-y-1">
@@ -8499,16 +8789,17 @@ export default function AdminPage() {
                   </button>
                   <button
                     type="button"
-                    disabled={!initiateExitStudentId || isInitiatingExit}
+                    disabled={!studentsLiveLoaded || isLoadingExitStudents || !initiateExitStudentId || isInitiatingExit}
                     onClick={async () => {
-                      if (!initiateExitStudentId) return;
+                      if (!initiateExitStudentId || !studentsLiveLoaded) return;
+                      const selectedStudent = studentsList.find(s => s.id === initiateExitStudentId);
                       setIsInitiatingExit(true);
                       try {
-                        await api.initiateExitClearance(initiateExitStudentId);
+                        await api.initiateExitClearance(initiateExitStudentId, selectedStudent?.name);
                         const updated = await api.getExitClearances();
                         setExitClearances(updated);
                         setShowInitiateExitModal(false);
-                        triggerToast(`✓ Exit clearance protocol initiated for student #${initiateExitStudentId}!`);
+                        triggerToast(`✓ Exit clearance protocol initiated for ${selectedStudent?.name || `student #${initiateExitStudentId}`}!`);
                       } catch (err: any) {
                         triggerToast(err.message || 'Failed to initiate exit clearance');
                       } finally {

@@ -2,7 +2,7 @@ import datetime
 import json
 from typing import Optional
 from pydantic import BaseModel
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, and_
 from app.core.database import get_db
@@ -171,6 +171,32 @@ class HomeworkSubmitPayload(BaseModel):
     original_file_url: Optional[str] = None
     file_url: Optional[str] = None
     comments: Optional[str] = None
+
+@router.post("/homework/upload")
+async def upload_homework_file(file: UploadFile = File(...)):
+    """Save uploaded student homework PDF/image to backend/uploads and return its /uploads/... URL."""
+    import os, uuid, re
+    ALLOWED_HW_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
+    raw_name = os.path.basename(file.filename or "submission.pdf")
+    ext = os.path.splitext(raw_name)[1].lower()
+    if ext not in ALLOWED_HW_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Security Policy: File extension '{ext}' is prohibited. Only PDF, PNG, JPG, JPEG, and WEBP formats are accepted."
+        )
+    content = await file.read()
+    if len(content) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File size exceeds 25 MB limit.")
+
+    safe_stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", os.path.splitext(raw_name)[0]).strip("._") or "homework"
+    saved_name = f"hw_{uuid.uuid4().hex[:10]}_{safe_stem}{ext}"
+    upload_dir = os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "uploads"))
+    os.makedirs(upload_dir, exist_ok=True)
+    dest_path = os.path.join(upload_dir, saved_name)
+    with open(dest_path, "wb") as f:
+        f.write(content)
+
+    return {"file_url": f"/uploads/{saved_name}", "file_name": raw_name, "size_bytes": len(content)}
 
 @router.post("/homework/{homework_id}/submit", response_model=HomeworkSubmissionResponse)
 async def submit_homework(
@@ -506,7 +532,7 @@ async def get_student_calendar_events(db: AsyncSession = Depends(get_db)):
     Authoritative calendar events: Returns all registered school events from DB
     along with academic dates and holidays.
     """
-    res = await db.execute(select(Event).order_by(Event.id.asc()))
+    res = await db.execute(select(Event).order_by(Event.id.desc()))
     events = res.scalars().all()
     
     output = []
@@ -916,7 +942,7 @@ async def get_student_punctuality_ledger(
     approved_leaves = leaves_res.scalars().all()
     leave_count = len(approved_leaves)
 
-    is_demo = (student_id == 1)
+    use_demo_fallback = (student_id == 1 and len(all_entries) == 0)
     items: list[SubjectAttendanceLedgerItem] = []
 
     for sub in subjects:
@@ -934,21 +960,21 @@ async def get_student_punctuality_ledger(
                 approved_by=e.approved_by
             ))
 
-        if is_demo:
+        if use_demo_fallback:
             if sub.code == "MATH-801":
-                total, on_time, late_count, avg_late, excused, unexcused = 26, 18, 5, 14.2, 2, 1
+                total, on_time, late_count, critical_count, avg_late, excused, unexcused = 26, 18, 4, 1, 14.2, 2, 1
             elif sub.code == "PHYS-802":
-                total, on_time, late_count, avg_late, excused, unexcused = 24, 21, 2, 12.5, 1, 0
+                total, on_time, late_count, critical_count, avg_late, excused, unexcused = 24, 21, 2, 0, 12.5, 1, 0
             elif sub.code == "CHEM-803":
-                total, on_time, late_count, avg_late, excused, unexcused = 22, 20, 1, 12.0, 1, 0
+                total, on_time, late_count, critical_count, avg_late, excused, unexcused = 22, 20, 1, 0, 12.0, 1, 0
             elif sub.code == "ENG-804":
-                total, on_time, late_count, avg_late, excused, unexcused = 24, 22, 1, 12.0, 1, 0
+                total, on_time, late_count, critical_count, avg_late, excused, unexcused = 24, 22, 1, 0, 12.0, 1, 0
             elif sub.code == "CS-805":
-                total, on_time, late_count, avg_late, excused, unexcused = 18, 18, 0, 0.0, 0, 0
+                total, on_time, late_count, critical_count, avg_late, excused, unexcused = 18, 18, 0, 0, 0.0, 0, 0
             else:
-                total, on_time, late_count, avg_late, excused, unexcused = 20, 20, 0, 0.0, 0, 0
+                total, on_time, late_count, critical_count, avg_late, excused, unexcused = 20, 20, 0, 0, 0.0, 0, 0
 
-            health_pct = round(((on_time + excused) / total) * 100.0, 1) if total > 0 else 100.0
+            health_pct = round(((on_time + late_count + critical_count + excused) / total) * 100.0, 1) if total > 0 else 100.0
             status_tier = "perfect" if health_pct >= 95 else "healthy" if health_pct >= 85 else "warning" if health_pct >= 75 else "critical"
 
             items.append(SubjectAttendanceLedgerItem(
@@ -959,6 +985,7 @@ async def get_student_punctuality_ledger(
                 total=total,
                 onTime=on_time,
                 lateCount=late_count,
+                criticalCount=critical_count,
                 avgLateMins=avg_late,
                 excused=excused,
                 unexcused=unexcused,
@@ -968,8 +995,9 @@ async def get_student_punctuality_ledger(
             ))
         else:
             total_held = len(sub_entries)
-            on_time = sum(1 for e in sub_entries if e.status == "Present" and e.elapsed_minutes <= 10.0)
-            late_count = sum(1 for e in sub_entries if e.status == "Late" or e.elapsed_minutes > 10.0)
+            on_time = sum(1 for e in sub_entries if e.status == "Present")
+            critical_count = sum(1 for e in sub_entries if e.status == "Critical" or e.rule_stipulation == "CRITICAL_TOO_LATE")
+            late_count = sum(1 for e in sub_entries if e.status == "Late" and e.rule_stipulation != "CRITICAL_TOO_LATE")
             excused = sum(1 for e in sub_entries if e.status == "Excused")
             unexcused = sum(1 for e in sub_entries if e.status == "Absent")
             late_mins_list = [e.elapsed_minutes for e in sub_entries if e.elapsed_minutes > 10.0]
@@ -979,7 +1007,7 @@ async def get_student_punctuality_ledger(
                 health_pct = 100.0
                 status_tier = "perfect"
             else:
-                health_pct = round(((on_time + excused) / total_held) * 100.0, 1)
+                health_pct = round(((on_time + late_count + critical_count + excused) / total_held) * 100.0, 1)
                 status_tier = "perfect" if health_pct >= 95 else "healthy" if health_pct >= 85 else "warning" if health_pct >= 75 else "critical"
 
             items.append(SubjectAttendanceLedgerItem(
@@ -990,6 +1018,7 @@ async def get_student_punctuality_ledger(
                 total=total_held,
                 onTime=on_time,
                 lateCount=late_count,
+                criticalCount=critical_count,
                 avgLateMins=avg_late,
                 excused=excused,
                 unexcused=unexcused,
@@ -1000,11 +1029,11 @@ async def get_student_punctuality_ledger(
 
     total_classes = sum(i.total for i in items)
     late_marks = sum(i.lateCount for i in items)
-    excused_leaves = sum(i.excused for i in items) + (leave_count if not is_demo else 0)
+    excused_leaves = sum(i.excused for i in items) + (leave_count if not use_demo_fallback else 0)
     unexcused_bunks = sum(i.unexcused for i in items)
 
     if total_classes > 0:
-        punctuality_compliance_pct = round(((sum(i.onTime for i in items) + excused_leaves) / total_classes) * 100.0, 1)
+        punctuality_compliance_pct = min(100.0, round(((sum(i.onTime for i in items) + sum(i.excused for i in items)) / total_classes) * 100.0, 1))
     else:
         punctuality_compliance_pct = 100.0
 
@@ -1015,11 +1044,11 @@ async def get_student_punctuality_ledger(
         section=student.section,
         admission_no=student.admission_no,
         admission_date=getattr(student, "admission_date", "2026-11-01"),
-        total_classes=total_classes if not is_demo else 114,
-        late_marks=late_marks if not is_demo else 8,
-        excused_leaves=excused_leaves if not is_demo else 3,
-        unexcused_bunks=unexcused_bunks if not is_demo else 1,
-        punctuality_compliance_pct=punctuality_compliance_pct if not is_demo else 94.2,
+        total_classes=total_classes if not use_demo_fallback else 114,
+        late_marks=late_marks if not use_demo_fallback else 8,
+        excused_leaves=excused_leaves if not use_demo_fallback else 3,
+        unexcused_bunks=unexcused_bunks if not use_demo_fallback else 1,
+        punctuality_compliance_pct=punctuality_compliance_pct if not use_demo_fallback else 94.2,
         subjects=items
     )
 

@@ -105,7 +105,21 @@ test.describe.serial('EDU360 8-Role Interactive Workflow Audit', () => {
       if (await submitBtn.isVisible().catch(() => false)) {
         const respPromise = page.waitForResponse((r) => r.url().includes('/api/'), { timeout: 4000 }).catch(() => null);
         await submitBtn.click();
-        await respPromise;
+        const resp = await respPromise;
+        if (resp && resp.ok()) {
+          const created = await resp.json().catch(() => null);
+          if (created?.id) {
+            const loginResp = await page.request.post('http://127.0.0.1:8000/api/auth/login', {
+              data: { username: 'admin', password: 'Password123' },
+            }).catch(() => null);
+            const loginJson = loginResp && loginResp.ok() ? await loginResp.json().catch(() => null) : null;
+            if (loginJson?.access_token) {
+              await page.request.delete(`http://127.0.0.1:8000/api/admin/crm/enquiries/${created.id}`, {
+                headers: { Authorization: `Bearer ${loginJson.access_token}` },
+              }).catch(() => null);
+            }
+          }
+        }
       }
     }
 

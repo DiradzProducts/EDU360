@@ -1,14 +1,14 @@
 # EDU360 Master System Architecture & Role-Wise Workflow Specification
 **Enterprise Cloud-Native Institutional Management, WebRTC Live Education & Unified SIS Ecosystem**  
-**Document Classification:** Production Architectural Baseline (v10.0 — Fully Synchronized Cross-Role Ecosystem with Real-Time Academic & Governance Event Buses)  
-**Authors:** Principal Software Architect (`/Software Architect`), Backend Architect (`/Backend Architect`), Database Optimizer (`/Database Optimizer`), Frontend Developer (`/Frontend Developer`), Codebase Archaeologist (`/Codebase Archaeologist`), Lead Technical Writer (`/Technical Writer`)  
-**Scope:** The 8 Canonical Roles (Excluding Junior K–5 as specified) + Administrative Override Governance Engine + Cross-Role Real-Time Synchronization Bus
+**Document Classification:** Production Architectural Baseline (v11.0 — Hardened RBAC, Unified Fee/Milestone Sync, Clock-Aware Aging & E2E Verified Cross-Role Ecosystem)  
+**Authors:** Principal Software Architect (`/Software Architect`), Backend Architect (`/Backend Architect`), Database Optimizer (`/Database Optimizer`), Frontend Developer (`/Frontend Developer`), Codebase Archaeologist (`/Codebase Archaeologist`), Codebase Onboarding Engineer (`/Codebase Onboarding Engineer`)  
+**Scope:** The 8 Canonical Roles (plus `/junior` K–5 middleware passthrough) + Administrative Override Governance Engine + Cross-Role Real-Time Synchronization Bus
 
 ---
 
 ## 1. System Topology & Macro Architecture
 
-EDU360 operates as a **modular monolith** with domain-driven bounded contexts. The system runs an asynchronous **FastAPI (Python 3.11+)** ASGI service, a **Next.js 14/16 (React 18/19 SSR/Client)** multi-portal frontend, a **PostgreSQL 15+** transactional relational store with asynchronous connection pooling via `asyncpg`, a distributed **LiveKit WebRTC** cluster for live video classroom instruction, a centralized **ClockProvider** simulation engine, a real-time **In-App Notification Center**, a reactive cross-portal **Fee Ledger Synchronization Bus**, a **Tri-Directional Homework Notification Fan-Out Engine**, a **Dynamic Surveillance Room Segregator**, and an S3-compatible encrypted **Object Vault** for homework, prescriptions, and document compliance records.
+EDU360 operates as a **modular monolith** with domain-driven bounded contexts. The system runs an asynchronous **FastAPI (Python 3.11+)** ASGI service, a **Next.js 14/16 (React 18/19 SSR/Client)** multi-portal frontend with SSR-safe `Navbar` + `Ctrl+K` command palette and slug-validated `middleware.ts` routing (including `/junior` student passthrough), a **PostgreSQL 15+** transactional relational store with asynchronous connection pooling via `asyncpg`, a distributed **LiveKit WebRTC** cluster for live video classroom instruction, a centralized **ClockProvider** simulation engine, a real-time case-insensitive **In-App Notification Center**, a reactive cross-portal **Fee Ledger Synchronization Bus** with fail-fast API error propagation, a **Tri-Directional Homework Notification Fan-Out Engine**, a **Dynamic Surveillance Room Segregator**, an unauthenticated **Public Website Enquiry Ingress** (`POST /api/public/enquiries`), and an S3-compatible encrypted **Object Vault** for homework, prescriptions, and document compliance records.
 
 ### 1.1 Master C4 Container Architecture Diagram
 
@@ -36,9 +36,9 @@ graph TD
     end
 
     subgraph GatewayTier ["Security, Ingress & ASGI Middleware"]
-        INGRESS["FastAPI ASGI Gateway / Reverse Proxy (:8000)"]
-        AUTH_RBAC["Cryptographic RBAC Guard<br/>(HMAC-SHA256 Token + Scoped Headers)"]
-        CLOCK_SVC["Centralized ClockProvider Service<br/>(Deterministic Time & Simulation Overrides)"]
+        INGRESS["FastAPI ASGI Gateway / Reverse Proxy (:8000)<br/>(+ Public /api/public/enquiries Ingress)"]
+        AUTH_RBAC["Cryptographic RBAC Guard<br/>(JWT_SECRET_KEY + EDU360_STRICT_AUTH)"]
+        CLOCK_SVC["Centralized ClockProvider Service<br/>(Validated ISO Overrides & Aging Sync)"]
     end
 
     subgraph ServiceEngines ["Domain Services & Business Logic Engines"]
@@ -81,16 +81,16 @@ graph TD
 
 ### 1.2 Core Architectural Invariants (Guaranteed System Constraints)
 
-1. **Single Source of Temporal Truth (`ClockProvider`)**: All period bells, live class broadcasings, proctored examinations, and late marks derive strictly from the centralized `ClockProvider` simulation engine running on synchronized 30-second heartbeats.
-2. **Defaulter Payment Balance Cap**: Any fee payment against a defaulter row (`POST /api/parent/fees/{id}/pay` or `POST /api/finance/counter-payment`) strictly caps payment at the overdue balance (`amount_paid <= defaulter.amount_due`), preventing negative balances or ledger divergence.
-3. **Atomic Multi-Aggregate SIS Inception**: Converting an admissions lead (`POST /api/admin/admissions/enquiries/{id}/convert`) executes as a single-pass ACID transaction that generates `Student` (with collision-free `_next_sequential_roll_no`), `Parent`, `User` credentials, active class roster entry, Day 1 baseline `AttendanceRecord`, dynamic `HallTicket`, and 5 standardized annual `FeeMilestones`.
-4. **Dual-Custody Exit Clearance & Automatic Roster Pruning**: Under CBSE Rule 44, student withdrawal requires Parent Digital Signature followed by Admin Physical Wet-Signature Register Verification (`POST /api/admin/exit-clearances/{id}/verify-physical`). Upon completion, the student entity status transitions to `Withdrawn` and is automatically excluded from daily classroom attendance registers.
+1. **Single Source of Temporal Truth (`ClockProvider`)**: All period bells, live class broadcasings, proctored examinations, late marks, and fee defaulter aging (`_sync_defaulters_aging`) derive strictly from the centralized `ClockProvider` engine (`ClockProvider.get_current_date()`). `POST /api/system/clock` validates `override_iso` and rejects malformed timestamps with HTTP `400`.
+2. **Defaulter Payment Balance Cap & Unified Settlement Sync**: Any fee payment against a defaulter row (`POST /api/parent/fees/{id}/pay`, `POST /api/finance/counter-payment`, or `POST /api/admin/fee-defaulters/{id}/pay`) strictly caps payment at the overdue balance (`amount_paid <= defaulter.amount_due`, rejecting `<= 0` or overpayments with HTTP `400`). Full settlement (`amount_due == 0`) uniformly sets `status = 'Paid'`, `days_overdue = 0`, `exam_clearance = True`, and synchronizes matching `FeeMilestone` rows.
+3. **Atomic Multi-Aggregate SIS Inception**: Converting an admissions lead (`POST /api/admin/admissions/enquiries/{id}/convert`) or direct/VIP enrollment executes `_provision_student_onboarding()` inside an ACID transaction, generating `Student` (with collision-free `_next_sequential_roll_no`), `Parent`, `User` credentials, Day 1 baseline `AttendanceRecord`, dynamic `HallTicket`, and 5 standardized annual `FeeMilestones`.
+4. **Dual-Custody Exit Clearance & Automatic Roster Pruning**: Under CBSE Rule 44, student withdrawal requires Parent Digital Signature followed by Admin Physical Wet-Signature Register Verification (`POST /api/admin/exit-clearances/{id}/verify-physical`). Upon completion, the student entity status transitions to `Withdrawn` and is automatically excluded from daily registers, blocked from joining live classes (HTTP `400`), and skipped in period roll calls. Exit clearance lookups in `inventory.py` also resolve archived `ExitClearance` records.
 5. **Scoped Faculty Substitution Proxy Injection**: When an emergency substitute is assigned (`assign_substitution`), proxy period injection targets strictly the chosen substitute teacher's schedule (`activity_type = 'SUBSTITUTION_COVER'`), preserving uninvolved faculty timetables while broadcasting live proxy tags to student timetables.
 6. **Financial Fee Hold on High-Stakes Academic Credentials**: Students with uncleared institutional fee arrears (`exam_clearance == False`) are locked out of downloading examination hall tickets (`is_on_hold = True`). Term report cards published by the Exam Coordinator redact sensitive marks memos (`overall_grade = 'WITHHELD'`, `grades_grid = {}`) until cleared or overridden.
 7. **Proctoring Liveness Gate & Session Termination**: Live proctoring malpractice alerts on `/teacher` strictly require an active commenced exam session (`localStorage.getItem('edu360_exam_commenced') === 'true'` and not ended). Zombie alerts during off-hours are purged. Concluding an exam (`POST /api/exams/schedules/{id}/conclude`) permanently marks the session `CONCLUDED`, suppressing student exam pop-ups.
 8. **Tri-Directional Homework Notification Fan-Out**: Creating homework (`POST /api/teacher/homework`) automatically dispatches dual asynchronous notifications: one to the student cohort (with action deep-links to submission canvases) and one to parents (for evening oversight in the "Tonight Verification Tasks" slider).
-9. **Parent-Teacher Medical Closed-Loop**: Parents can attach medical doctor prescriptions (Base64 DataURL slips) to leave applications. Homeroom faculty can inspect and print the prescription via the Leave Receipt Viewer Modal, and approving the leave instantly marks the student's status on the live register as `Excused Leave` (`is_on_leave = True`).
-10. **Universal Dynamic Student Lifecycles**: Non-default and newly enrolled students operate identically to seeded legacy students—joining LiveKit rooms dynamically, clocking attendance under the 10-minute rule (+5.5m Present, +14.5m Late), and receiving teacher attendance overrides without manual setup.
+9. **Parent-Teacher Medical Closed-Loop**: Parents can attach medical doctor prescriptions (Base64 DataURL slips) to leave applications (`LeaveRequestCreate` accepts optional `student_name`/`parent_name`). Homeroom faculty can inspect and print the prescription via the Leave Receipt Viewer Modal, and approving the leave instantly marks the student's status on the live register as `Excused Leave` (`is_on_leave = True`).
+10. **Environment-Controlled Strict Auth & Fail-Fast API Client**: Setting `EDU360_STRICT_AUTH=true` disables `X-User-Role`/`X-User-Id` header and cookie fallbacks in `rbac.py` (enforcing Bearer JWTs signed with `JWT_SECRET_KEY`), while `EDU360_DEV_DEMO_LOGIN=false` disables universal demo passwords in `security.py`. Frontend `api.ts` propagates HTTP `400+` errors instead of silently swallowing them into mock fallbacks, and `middleware.ts` validates portal slugs (`^[a-z0-9_]+$`) to prevent open redirects while allowing `student` sessions onto `/junior`.
 
 ---
 
@@ -121,7 +121,7 @@ graph TD
 
 | Override Module | Database Attributes | Trigger Condition | Execution Rule & Invariant |
 | :--- | :--- | :--- | :--- |
-| **1. Student Leave & Attendance** | `LeaveRequest.is_admin_override = Boolean`<br>`Attendance.admin_override = Boolean`<br>`Attendance.override_by_role = "ADMIN"` | Principal approves a disputed leave (e.g. hospitalization) previously rejected or unhandled by teacher. | **Downstream Reversal Lockout**: If `LeaveRequest.is_admin_override == True`, teacher portal rejection endpoints return `403 Forbidden`. The attendance register updates to `status='Leave'`, sets `admin_override=True`, and dispatches an `ADMIN_OVERRIDE_ALERT` notification to both teacher and parent. |
+| **1. Student Leave & Attendance** | `LeaveRequest.is_admin_override = Boolean`<br>`Attendance.admin_override = Boolean`<br>`Attendance.override_by_role = "ADMIN"` | Principal approves a disputed leave (e.g. hospitalization) previously rejected or unhandled by teacher (`POST /api/admin/student-leaves/{id}/override`, guarded by `require_admin`). | **Downstream Reversal Lockout**: If `LeaveRequest.is_admin_override == True`, teacher portal rejection endpoints return `403 Forbidden`. The attendance register updates to `status='Leave'`, sets `admin_override=True`, and dispatches an `ADMIN_OVERRIDE_ALERT` notification to both teacher and parent. |
 | **2. Institutional Tasks & SLA** | `Task.is_admin_override = Boolean`<br>`Task.admin_override_reason = Text`<br>`Task.approved_by = "Principal (Override)"` | A coordinator or department task stalls beyond its SLA, threatening statutory filing or board deadlines. | Force-closes or reassigns task immediately without coordinator sign-off. Emits `TASK_ADMIN_OVERRIDE_CLOSE` to the audit log with mandatory justification text. |
 | **3. Exam Marks Moderation** | `ExamModeration.is_locked = Boolean`<br>`ExamModeration.admin_override = Boolean` | Post-moderation grade adjustments required due to board re-evaluation or calculation discrepancy. | Breaks the coordinator cryptographic mark freeze. Requires dual administrator credentials; archives previous score vector snapshot into historical audit table. |
 | **4. Emergency Timetable Substitution** | `SubstitutionSlot.is_admin_override = Boolean`<br>`SubstitutionSlot.status = "Assigned"` | Severe faculty absenteeism where all available department teachers exceed daily workload caps ($>6$ periods/day). | Suppresses workload ceiling warning; logs emergency coverage directive with Principal authorization ID. |
@@ -146,9 +146,10 @@ graph TD
   5. **Attendance Integrity**: Teachers log daily check-in/check-out via `StaffAttendanceDaily`, providing ground truth for substitute allocation.
   6. **Dynamic Class Roster Sync**: When Admissions converts a lead, the student profile and Day 1 attendance baseline automatically appear in the assigned class teacher's live register.
   7. **Homework Dual Fan-Out**: Assigning homework via `/api/teacher/homework` automatically dispatches dual notifications to the student cohort and parent oversight feed.
-  8. **Period Attendance Roll Call**: Teachers take subject-specific period roll calls (`POST /api/teacher/attendance/mark-period`). Any student marked absent triggers an automated high-priority alert to the parent.
+  8. **Period Attendance Roll Call & Withdrawn Guard**: Teachers take subject-specific period roll calls (`POST /api/teacher/attendance/mark-period`). Any student marked absent triggers an automated high-priority alert to the parent. `Withdrawn` students are rejected from live class attendance recording (HTTP `400`) and automatically skipped during period roll calls.
   9. **Prescription Slip Verification**: Teachers can view parent-uploaded medical certificates directly inside the Leave Receipt Viewer Modal before approving medical leave.
   10. **Proctoring Liveness Guard**: Proctoring malpractice warnings only fire when an exam is actively commenced (`localStorage.getItem('edu360_exam_commenced') === 'true'`).
+  11. **Endpoint RBAC & Identity Resolution**: Teacher operational endpoints (`/submissions/{id}/grade`, `/focus-table/{id}`, `/leave-requests/{id}/review`, `/parent-context/{id}`, `/students`) enforce `_TEACHER_ONLY_DEPS`. Staff leave applications (`POST /api/teacher/apply-permission`) resolve `staff_id` dynamically from `resolve_caller_identity` rather than a hardcoded fallback. Frontend CSV bulk import handles quoted fields and column alignment cleanly, and list renders use composite keys to avoid React key collisions.
 
 #### 2. Architecture Diagram
 
@@ -354,11 +355,11 @@ sequenceDiagram
 * **Bounded Context:** *Guardian Oversight, Statutory Governance & Financial Settlement*
 * **Core Invariants:**
   1. Parents can switch between multiple enrolled siblings without re-authenticating.
-  2. All fee payments cap at the exact overdue balance and dynamically update Accounts and Admin dashboards.
+  2. All fee payments (`POST /api/parent/fees/{milestone_id}/pay`) reject non-positive amounts (`<= 0` returns HTTP `400`), cap at the exact overdue balance, auto-sync `exam_clearance = True` and `days_overdue = 0` on full settlement, and dynamically update Accounts and Admin dashboards.
   3. Under CBSE Rule 44, parents must digitally sign Transfer Certificate (TC) exit clearances.
   4. Homework assigned by teachers appears in the "Tonight Verification Tasks" slider.
-  5. Parents receive immediate high-priority alerts upon morning roll call or period-wise subject absence.
-  6. Medical leave applications allow uploading medical prescription certificates.
+  5. Parents receive immediate high-priority alerts upon morning roll call or period-wise subject absence (case-insensitive `recipient_role` matching via `func.lower()`).
+  6. Medical leave applications allow uploading medical prescription certificates (`LeaveRequestCreate` accepts optional `student_name`/`parent_name` fields).
 
 #### 2. Architecture Diagram
 
@@ -442,12 +443,13 @@ sequenceDiagram
 #### 1. Architectural Responsibility & Bounded Context
 * **Bounded Context:** *Institutional Supervision, Executive Governance & Financial Authorization Context*
 * **Core Invariants:**
-  1. Priority Triage Cockpit (🔴 Red / 🟠 Orange / 🟢 Green) auto-updates every 60 seconds; students with approved leaves are excluded from unexcused absence red flags.
-  2. Administrative Overrides are cryptographically stamped with SHA-256 seals.
-  3. Student Exit Certificates (TC) require a dual-signature handshake (Library + Accounts clearance) followed by Parent Digital Sign and Principal physical wet-signature verification.
+  1. Priority Triage Cockpit (`AdminCockpit`, 🔴 Red / 🟠 Orange / 🟢 Green) auto-updates every 60 seconds; staff leave approvals are consolidated directly into the **Priority Action Queue** card, and students with approved leaves are excluded from unexcused absence red flags.
+  2. Administrative Overrides and security audit log endpoints (`GET /api/admin/audit-logs`, `POST /api/admin/audit-logs/export`, `POST /api/admin/student-leaves/{id}/override`) are protected by `require_admin` RBAC and cryptographically stamped with SHA-256 seals.
+  3. Student Exit Certificates (TC) require a dual-signature handshake (Library + Accounts clearance) followed by Parent Digital Sign and Principal physical wet-signature verification. `inventory.py` clearance checks also resolve archived `ExitClearance` records.
   4. Completing physical scan verification (`/verify-physical`) automatically updates student status to `Withdrawn` and removes them from active attendance registers.
   5. **Four-Eye Maker-Checker Payroll Authorization**: Monthly staff salary disbursements require mandatory executive sign-off (`POST /api/finance/payroll/batches/{id}/authorize`) before corporate wire execution.
-  6. **Dynamic Financial Exam Clearance Toggle**: Principal can override fee defaulter exam blocks (`POST /api/finance/defaulters/{id}/exam-clearance`), instantly releasing hall tickets.
+  6. **Dynamic Financial Exam Clearance & Counter Settlement**: Principal can override fee defaulter exam blocks (`POST /api/finance/defaulters/{id}/exam-clearance`), or record counter payments (`POST /api/admin/fee-defaulters/{id}/pay`), which caps overpayment (HTTP `400`), sets `exam_clearance = True` and `days_overdue = 0` on full settlement, and synchronizes the matching `FeeMilestone`.
+  7. **Targeted SIS Remarks**: Principal observations (`handleAddAdminRemark`) bind to the selected SIS student and dispatch a `STUDENT_REMARK` notification directly to the Parent portal.
 
 #### 2. Architecture Diagram
 
@@ -532,6 +534,7 @@ sequenceDiagram
   3. Dynamic hall and room allocation segregates WebSocket proctoring channels via `get_surveillance_room(class_name, section)`.
   4. Concluding an exam session (`/conclude`) marks it permanently `CONCLUDED`, recording the invigilator and stopping student alerts.
   5. Report card publishing gates against financial fee holds: students on fee hold have marks memos redacted (`overall_grade = 'WITHHELD'`, `grades_grid = {}`).
+  6. **Grading Bounds & Strict Paper Lookup**: Exam grading (`grade_exam_submission`) validates `exam.total_marks > 0` and `0 <= marks_obtained <= exam.total_marks` (HTTP `400`). Question paper detail and docket download endpoints return HTTP `404` when `paper_id` is not found (eliminating silent first-row fallbacks).
 
 #### 2. Architecture Diagram
 
@@ -605,10 +608,11 @@ sequenceDiagram
 #### 1. Architectural Responsibility & Bounded Context
 * **Bounded Context:** *Bursar Operations, Fee Realization & Staff Payroll Engine*
 * **Core Invariants:**
-  1. Fee defaulter aging calculations run dynamically based on invoice timestamps across 4 standardized tiers (0–15d, 16–30d, 31–60d, 60d+).
+  1. Fee defaulter aging calculations run dynamically via `_sync_defaulters_aging()` against `ClockProvider.get_current_date()` across 4 standardized tiers (0–15d, 16–30d, 31–60d, 60d+).
   2. Settled records (`amount_due == 0`) are filtered out of active defaulters and queryable via `include_settled=true`.
-  3. Bank reconciliation of online payments (`/reconcile`) automatically deducts defaulter balances and clears exam holds (`exam_clearance = True`).
-  4. Maker in the Four-Eye payroll cycle, computing LOP deductions from approved staff permissions.
+  3. Bank reconciliation of online payments (`/reconcile` & batch reconciliation via `_apply_reconciliation_to_defaulter()`) uses `SELECT ... FOR UPDATE` with class-name preference to deduct defaulter balances, clear exam holds (`exam_clearance = True`, `days_overdue = 0`), and dispatch a `BATCH_RECONCILE` notification.
+  4. Maker in the Four-Eye payroll cycle, computing LOP deductions using `%B %Y` ISO date parsing (`from_date`) with string-match fallback.
+  5. **Reactive UI Precision**: Accounts dashboard inflow, payroll, and vendor progress bars scale dynamically against the maximum metric value, and payment transactions initialize lazily from API state rather than eager local cache seeding.
 
 #### 2. Architecture Diagram
 
@@ -683,7 +687,8 @@ sequenceDiagram
 * **Core Invariants:**
   1. Lead conversion calculates sequential roll numbers dynamically (`_next_sequential_roll_no`) to avoid gaps.
   2. Automatically seeds annual fee milestone installments (`_seed_student_fee_milestones`).
-  3. Single-pass atomic transaction provisions all SIS aggregates (Student, Parent, User, HallTicket, Attendance, Fees).
+  3. Single-pass atomic transaction via `_provision_student_onboarding()` provisions all SIS aggregates (`Student`, `Parent`, `User`, `HallTicket`, `AttendanceRecord`, `FeeMilestone`) for both CRM lead conversions and direct/VIP enrollments.
+  4. **Public Website Intake & CSV Hardening**: Unauthenticated prospective family inquiries arrive via `POST /api/public/enquiries` and dispatch a `HIGH`-priority `NEW_ENQUIRY` notification to `/admissions_coordinator`. Bulk CSV import handles quoted fields, header false positives, and column alignment accurately.
 
 #### 2. Architecture Diagram
 
@@ -891,7 +896,7 @@ stateDiagram-v2
 
 ---
 
-## 5. Architectural Decision Records (ADRs 001 – 014)
+## 5. Architectural Decision Records (ADRs 001 – 017)
 
 ### ADR-001: Hierarchical Administrative Override Engine
 * **Status:** Accepted | **Scope:** Cross-Role Governance
@@ -957,9 +962,40 @@ stateDiagram-v2
 * **Decision:** Enforce an automated financial gate: students with `exam_clearance == False` have their admit card dockets locked (`is_on_hold = True`). Term report cards published by the Exam Coordinator redact marks memos (`overall_grade = 'WITHHELD'`, `grades_grid = {}`). Bank reconciliation of online payments automatically restores clearance.
 * **Consequences:** Preserves institutional revenue compliance while providing an auditable Principal override path for emergency hardship cases.
 
+### ADR-015: Environment-Driven Strict RBAC & Open-Redirect Guard
+* **Status:** Accepted | **Scope:** Security, Gateway & Next.js Middleware
+* **Context:** Header/cookie identity fallbacks and universal demo passwords simplify local development but must be disableable in hardened deployments, and middleware redirects must reject malformed role slugs.
+* **Decision:** Introduce `EDU360_STRICT_AUTH` (disables `X-User-Role`/`X-User-Id` and cookie fallbacks in `rbac.py`), `JWT_SECRET_KEY` (externalizes HMAC secret in `security.py`), and `EDU360_DEV_DEMO_LOGIN` (gates universal demo passwords). In `middleware.ts`, validate portal slugs against `^[a-z0-9_]+$` and permit `student` sessions onto `/junior`. Protect `/api/admin/audit-logs*`, `/api/admin/student-leaves/{id}/override`, and teacher operational endpoints with explicit RBAC dependencies.
+* **Consequences:** Enables zero-code-change toggling between local demo ergonomics and production-grade JWT-only authentication.
+
+### ADR-016: Unified Fee Settlement, Overpayment Cap & Milestone Synchronization
+* **Status:** Accepted | **Scope:** Parent, Admin & Accounts
+* **Context:** Fee payments entered through Admin counter, Accounts counter/reconciliation, and Parent portal previously diverged on overpayment checks, `exam_clearance` restoration, and `FeeMilestone` status updates.
+* **Decision:** Enforce balance caps (`0 < amount <= amount_due`) across all payment endpoints, extract `_apply_reconciliation_to_defaulter()` with `SELECT ... FOR UPDATE` row locking, and ensure full settlement uniformly sets `status = 'Paid'`, `days_overdue = 0`, `exam_clearance = True`, and syncs the matching `FeeMilestone`. Frontend `api.ts` re-throws `400+` HTTP errors instead of masking them with local fallbacks.
+* **Consequences:** Guarantees ledger consistency across `/parent`, `/admin`, and `/accounts_coordinator` regardless of which portal collects the payment.
+
+### ADR-017: Simulation-Aware Aging (`ClockProvider`) & Withdrawn Roster Enforcement
+* **Status:** Accepted | **Scope:** Temporal Engine, Teacher & Inventory
+* **Context:** Using `datetime.utcnow().date()` in fee aging bypassed `ClockProvider` time-travel testing, and `Withdrawn` students needed strict exclusion from live class telemetry and period attendance.
+* **Decision:** Extract `_sync_defaulters_aging()` using `ClockProvider.get_current_date()` and validate `POST /api/system/clock` ISO payloads. Enforce `Student.status != 'Withdrawn'` in both live class join (`HTTP 400`) and period roll call (`mark_period_attendance`), while allowing `inventory.py` clearance checks to resolve archived `ExitClearance` records.
+* **Consequences:** Deterministic time simulation across all financial and academic workflows with zero phantom attendance for withdrawn students.
+
 ---
 
-## 6. Verification & Port Access Matrix
+## 6. Verification, Environment Config & Port Access Matrix
+
+### 6.1 Required Environment Variables (Onboarding & Deployment)
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `JWT_SECRET_KEY` | `edu360-jwt-secret-key-change-in-production-2026` | HMAC-SHA256 signing key for Bearer access tokens (`security.py`) |
+| `EDU360_STRICT_AUTH` | `false` | When `true`, disables `X-User-Role`/`X-User-Id` header and cookie auth fallbacks (`rbac.py`) |
+| `EDU360_DEV_DEMO_LOGIN` | `true` | When `false`, disables universal demo password acceptance (`security.py`) |
+
+### 6.2 Automated Playwright E2E Verification Suites
+* `frontend/tests/e2e/smoke.spec.ts` — Core portal boot, SSR hydration, and navigation smoke checks.
+* `frontend/tests/e2e/role-workflows.spec.ts` — End-to-end cross-role workflow assertions across all 8 canonical portals.
+* `frontend/tests/e2e/stage3-workflows.spec.ts` — Stage 3 governance, financial settlement, and proctoring lifecycle checks.
+* Setup command: `cd frontend && npx playwright install && npx playwright test`
 
 | Role | Portal Route | Primary Test Procedure | Expected System Outcome |
 | :--- | :--- | :--- | :--- |

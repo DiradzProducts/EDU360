@@ -6,7 +6,7 @@ from fastapi.staticfiles import StaticFiles
 from app.core.config import settings
 from app.core.database import engine, Base
 from app.routers import auth, admin, teacher, parent, student, remedial, exams, notifications, finance, inventory, livekit_router, academic
-from app.seed import seed_data
+from app.seed import seed_data, ensure_subject_teachers_and_live_classes
 
 import asyncio
 from app.services.backlog_engine import backlog_scheduler_task, BacklogEngine
@@ -25,19 +25,23 @@ async def lifespan(app: FastAPI):
             result = await session.execute(select(User).limit(1))
             if not result.scalars().first():
                 await seed_data()
+        await ensure_subject_teachers_and_live_classes()
     except Exception as e:
         print(f"Seed info: {e}")
     
-    # Run immediate backlog scan & start background scheduler (every 15-30 minutes)
-    try:
-        async with AsyncSessionLocal() as session:
-            await BacklogEngine.evaluate_backlogs(session)
-    except Exception as e:
-        print(f"Initial backlog scan info: {e}")
+    # Run immediate backlog scan & start background scheduler (skipped during fast test runs)
+    worker_task = None
+    if os.getenv("EDU360_TESTING") != "1":
+        try:
+            async with AsyncSessionLocal() as session:
+                await BacklogEngine.evaluate_backlogs(session)
+        except Exception as e:
+            print(f"Initial backlog scan info: {e}")
 
-    worker_task = asyncio.create_task(backlog_scheduler_task(interval_seconds=900))
+        worker_task = asyncio.create_task(backlog_scheduler_task(interval_seconds=900))
     yield
-    worker_task.cancel()
+    if worker_task:
+        worker_task.cancel()
 
 
 app = FastAPI(

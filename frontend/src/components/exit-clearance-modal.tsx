@@ -256,7 +256,7 @@ export function ExitClearanceView({
               <div className="mt-2 flex items-center justify-between gap-1.5 text-[10px] text-blue-700 dark:text-blue-300 font-bold bg-blue-50 dark:bg-blue-950/50 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-800">
                 <span className="flex items-center gap-1.5">
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  <span>SHA-256 Verified Scan Document #TC-9921-REG</span>
+                  <span>SHA-256 Verified Scan Document #TC-{String(clearance.id).padStart(4, '0')}-REG</span>
                 </span>
                 <button
                   type="button"
@@ -363,7 +363,7 @@ export function ExitClearanceView({
                   <h4 className="text-sm font-bold text-slate-900 dark:text-white">
                     Verified TC Handover Register Scan
                   </h4>
-                  <span className="text-[10px] text-slate-500">Document #TC-9921-REG &bull; SHA-256 Validated</span>
+                  <span className="text-[10px] text-slate-500">Document #TC-{String(clearance.id).padStart(4, '0')}-REG &bull; SHA-256 Validated</span>
                 </div>
               </div>
               <button 

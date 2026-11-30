@@ -150,12 +150,8 @@ export function OnlineExamModal({
 
   );
 
-  const [isExamCommenced, setIsExamCommenced] = useState<boolean>(() => {
-    if (typeof window !== 'undefined') {
-      return localStorage.getItem('edu360_exam_commenced') === 'true';
-    }
-    return false;
-  });
+  // Always start locked in Waiting Lobby until backend confirms session_status === 'COMMENCED'
+  const [isExamCommenced, setIsExamCommenced] = useState<boolean>(false);
 
   const [timeRemainingSeconds, setTimeRemainingSeconds] = useState<number>(durationMinutes * 60);
 
@@ -1965,7 +1961,7 @@ export function OnlineExamModal({
     let serverPollCounter = 0;
     const checkServerStatus = async () => {
       try {
-        const sRes = await api.getExamSessionStatus(1);
+        const sRes = await api.getExamSessionStatus(scheduleId || 1);
         if (sRes && sRes.session_status === 'COMMENCED') {
           setIsExamCommenced(true);
           if (rulesStageRef.current !== 'active') {
@@ -2221,16 +2217,6 @@ export function OnlineExamModal({
 
   const handleSubmitFinal = async () => {
     setIsSubmitting(true);
-    try {
-      await api.submitCandidateExam(candidateId, {
-        submission_content: essayContent,
-        words_count: wordCount,
-        time_spent_seconds: durationMinutes * 60 - timeRemainingSeconds,
-        script_pages_uploaded: examMode === 'MODE_HYBRID_SCAN' ? 4 : 0
-      });
-    } catch {
-      // Fallback
-    }
 
     // HARDWARE SHUTDOWN: Camera & Mic tracks OFF immediately upon submit
     if (streamRef.current) {
@@ -2249,8 +2235,23 @@ export function OnlineExamModal({
     }
     setCameraActive(false);
 
-    // Generate authoritative dynamic cryptographic seal
-    const generatedSeal = getOrCreateSealHash();
+    // Generate authoritative dynamic cryptographic seal & persist with attempt
+    let generatedSeal = getOrCreateSealHash();
+    try {
+      const res: any = await api.submitCandidateExam(candidateId || 1, {
+        submission_content: essayContent || 'Completed CBT and MediaPipe proctored session.',
+        words_count: wordCount,
+        time_spent_seconds: durationMinutes * 60 - timeRemainingSeconds,
+        script_pages_uploaded: examMode === 'MODE_HYBRID_SCAN' ? 4 : 0,
+        seal_hash: generatedSeal
+      });
+      if (res?.seal_hash) {
+        generatedSeal = res.seal_hash;
+        setDynamicSealHash(res.seal_hash);
+      }
+    } catch (err) {
+      console.warn('Submit candidate attempt warning:', err);
+    }
 
     // Notify teacher cockpit in real-time
     try {
@@ -2265,16 +2266,6 @@ export function OnlineExamModal({
       });
     } catch {}
 
-    // Submit candidate attempt to backend with seal code
-    try {
-      api.submitCandidateExam(candidateId || 1, {
-        submission_content: essayContent || 'Completed CBT and MediaPipe proctored session.',
-        words_count: wordCount,
-        time_spent_seconds: durationMinutes * 60 - timeRemainingSeconds,
-        seal_hash: generatedSeal
-      }).catch(err => console.warn('Submit candidate attempt warning:', err));
-    } catch {}
-
     setTimeout(() => {
       setIsSubmitting(false);
       setConfirmSubmitDialogOpen(false);
@@ -2283,21 +2274,8 @@ export function OnlineExamModal({
         spread: 70,
         origin: { y: 0.6 }
       });
-      if (examMode === 'MODE_HYBRID_SCAN') {
-        // HYBRID SCAN MODE: Keep exam modal mounted and present the Seal Code dialog
-        setShowSealCodeExitDialog(true);
-      } else {
-        // CBT / Online Mode: Finish immediately
-        setIsConfirmedSubmitted(true);
-        if (onSubmitted) {
-          onSubmitted({
-            wordsCount: wordCount,
-            timeSpentSeconds: durationMinutes * 60 - timeRemainingSeconds,
-            content: essayContent
-          });
-        }
-        onClose();
-      }
+      // Always show cryptographic receipt/seal hash dialog at exam completion
+      setShowSealCodeExitDialog(true);
     }, 600);
   };
 
@@ -3954,7 +3932,7 @@ export function OnlineExamModal({
                     const finalSeal = dynamicSealHash || getOrCreateSealHash();
                     setShowSealCodeExitDialog(false);
                     setIsConfirmedSubmitted(true);
-                    if (onOpenPdfUpload) {
+                    if (examMode === 'MODE_HYBRID_SCAN' && onOpenPdfUpload) {
                       onOpenPdfUpload({
                         sealCode: finalSeal,
                         subject,
@@ -3972,7 +3950,11 @@ export function OnlineExamModal({
                   }}
                   className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black text-xs shadow-xl shadow-amber-500/30 flex items-center justify-center gap-2 transition-all cursor-pointer"
                 >
-                  <span>I Have Written The Code On All Sheets &rarr; Close Exam &amp; Open 15-Min PDF Upload</span>
+                  <span>
+                    {examMode === 'MODE_HYBRID_SCAN'
+                      ? 'I Have Written The Code On All Sheets → Close Exam & Open 15-Min PDF Upload'
+                      : 'Acknowledge Receipt Hash Code & Complete Exam →'}
+                  </span>
                 </button>
               </div>
             </div>

@@ -284,8 +284,8 @@ async def get_ptm_faculty_attendance_summary(
     Enables Academic Coordinator to monitor whether all faculty attended scheduled parent conferences.
     """
     resolved_event_id = event_id if isinstance(event_id, str) else "ptm-conf-2026-term1"
-    # 1. Fetch event title
-    ev_res = await db.execute(select(PTMEvent).where(PTMEvent.id == 1))
+    # 1. Fetch latest declared PTM event
+    ev_res = await db.execute(select(PTMEvent).order_by(PTMEvent.id.desc()))
     ev = ev_res.scalars().first()
     event_title = ev.title if ev else "Term-1 Post Mid-Term Parent-Teacher Meeting"
 
@@ -511,6 +511,46 @@ async def declare_ptm_event_postgres(
         status=new_event.status,
         created_by_name=new_event.created_by_name,
         created_at=new_event.created_at
+    )
+
+
+@router.put("/ptm/events/{event_id}", response_model=PTMEventResponse)
+async def update_ptm_event_postgres(
+    event_id: int,
+    req: PTMEventCreate,
+    db: AsyncSession = Depends(get_db)
+):
+    """Updates/reschedules an existing PTM event window in PostgreSQL."""
+    import json
+    res = await db.execute(select(PTMEvent).where(PTMEvent.id == event_id))
+    ev = res.scalars().first()
+    if not ev:
+        raise HTTPException(status_code=404, detail="PTM event not found")
+
+    ev.title = req.title
+    ev.academic_term = req.academic_term or ev.academic_term
+    ev.start_date = req.start_date
+    ev.end_date = req.end_date
+    ev.start_time = req.start_time
+    ev.end_time = req.end_time
+    ev.slot_duration_mins = req.slot_duration_mins
+    ev.target_classes = json.dumps(req.target_classes)
+    await db.commit()
+    await db.refresh(ev)
+
+    return PTMEventResponse(
+        id=ev.id,
+        title=ev.title,
+        academic_term=ev.academic_term,
+        start_date=ev.start_date,
+        end_date=ev.end_date,
+        start_time=ev.start_time,
+        end_time=ev.end_time,
+        slot_duration_mins=ev.slot_duration_mins,
+        target_classes=req.target_classes,
+        status=ev.status,
+        created_by_name=ev.created_by_name,
+        created_at=ev.created_at
     )
 
 

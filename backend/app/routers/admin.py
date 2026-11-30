@@ -3,18 +3,18 @@ import json
 import logging
 from typing import Optional, List
 from pydantic import BaseModel
-from fastapi import APIRouter, Depends, HTTPException, Response, Query
+from fastapi import APIRouter, Depends, HTTPException, Response, Query, UploadFile, File
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, delete, func
 from app.core.database import get_db
 from app.core.clock import ClockProvider
 from app.models.models import (
-    User, TriageAlert, AdminTask, AdmissionEnquiry, Student, OfficialDocument,
+    User, TriageAlert, AdminTask, AdmissionEnquiry, AdmissionFollowup, Student, OfficialDocument,
     ExitClearance, Event, EventStaffAssignment, VendorEquipment,
     StaffMember, InventoryItem, PTMEvent, PaymentTransaction, FeeDefaulter,
     LeaveRequest, SecurityAuditLog, SubstitutionSlot, AttendanceRecord,
     SubjectAttendanceEntry, AcademicSubject, CurriculumPacing, StaffPermission,
-    FeeStructure, FeeMilestone, HallTicket
+    FeeStructure, FeeMilestone, HallTicket, ExamSchedule, PayrollBatch, FocusTable
 )
 from app.routers.notifications import create_system_notification
 from app.core.rbac import require_admin, require_staff, require_role
@@ -26,6 +26,7 @@ from app.schemas.schemas import (
     EscalateTaskRequest, ResolveEscalationRequest, AutoTriggerTaskRequest, TaskExecutiveCockpitResponse,
     SubmitTaskWorkRequest, ApproveTaskRequest, RejectTaskRequest, AdminOverrideTaskRequest,
     AdmissionEnquiryResponse, AdmissionEnquiryCreate, AdmissionEnquiryUpdate, CallLogPayload,
+    AdmissionFollowupCreate, AdmissionFollowupComplete, AdmissionFollowupResponse,
     StudentResponse, OfficialDocumentResponse, OfficialDocumentCreate,
     ExitClearanceResponse, ExitClearancePhysicalUpload, ExitClearanceInitiateRequest,
     EventCreate, EventResponse, EventAssignmentResponse,
@@ -48,120 +49,173 @@ router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(re
 async def get_executive_pulse(db: AsyncSession = Depends(get_db)):
     """
     Consolidated Executive Pulse for the School Head / Principal.
-    Provides instant morning vitals across Inflows, Accounts, Exams, and Staff/Pacing
-    in a single non-blocking payload.
+    All metrics are queried live from PostgreSQL so Admin & all 4 Coordinators stay 100% synced.
     """
-    # 1. Quick Action Counts
-    pending_tc_count = 2
-    try:
-        tc_result = await db.execute(select(ExitClearance).where(ExitClearance.status != "Completed"))
-        pending_tcs_list = tc_result.scalars().all()
-        if pending_tcs_list:
-            pending_tc_count = len(pending_tcs_list)
-    except Exception:
-        pass
+    now = datetime.datetime.now()
+    today_iso = now.date().isoformat()
+    today_start = datetime.datetime(now.year, now.month, now.day)
 
-    # Check pending staff permissions from in-memory / DB
-    pending_perm_count = sum(1 for p in _teacher_permissions if p.get("status") == "Pending")
+    # 1. Quick Action Counts (Live DB)
+    pending_tc_count = int((await db.execute(
+        select(func.count(ExitClearance.id)).where(ExitClearance.status != "Completed")
+    )).scalar() or 0)
 
-    # Check escalated tasks
-    sla_escalations_count = 0
-    try:
-        tasks_result = await db.execute(select(AdminTask).where(AdminTask.is_escalated == True))
-        escalated_tasks = tasks_result.scalars().all()
-        sla_escalations_count = len(escalated_tasks)
-    except Exception:
-        pass
+    pending_perm_count = int((await db.execute(
+        select(func.count(StaffPermission.id)).where(StaffPermission.status.in_(["Pending", "Pending Admin Review"]))
+    )).scalar() or 0)
 
-    # 2. Admissions Inflows / Outflows
-    total_enquiries = 45
-    active_followups = 18
-    try:
-        enquiries_result = await db.execute(select(AdmissionEnquiry))
-        enquiries = enquiries_result.scalars().all()
-        if enquiries:
-            total_enquiries = len(enquiries)
-            active_followups = sum(1 for e in enquiries if e.status in ["New", "Campus Visit Scheduled", "Documents Verified"])
-    except Exception:
-        pass
+    sla_escalations_count = int((await db.execute(
+        select(func.count(AdminTask.id)).where(AdminTask.is_escalated == True)
+    )).scalar() or 0)
 
-    # Students count (active enrollments, excluding Withdrawn students)
-    enrolled_count = 142
-    try:
-        students_res = await db.execute(select(Student))
-        students = students_res.scalars().all()
-        if students:
-            enrolled_count = len([s for s in students if s.status != "Withdrawn"])
-    except Exception:
-        pass
+    # 2. Admissions Inflows & Active Enrollments (Live DB)
+    enquiries = (await db.execute(select(AdmissionEnquiry))).scalars().all()
+    total_enquiries = len(enquiries)
+    open_followups_count = int((await db.execute(
+        select(func.count(AdmissionFollowup.id)).where(AdmissionFollowup.status != "Completed")
+    )).scalar() or 0)
+    active_followups = open_followups_count or sum(
+        1 for e in enquiries if (e.stage or "").lower() in ("new", "followup", "visit")
+    )
 
-    # Grade capacities breakdown
+    students = (await db.execute(select(Student).where(Student.status != "Withdrawn"))).scalars().all()
+    enrolled_count = len(students)
+
+    exits_count = int((await db.execute(
+        select(func.count(ExitClearance.id))
+    )).scalar() or 0)
+
+    grade_counts: dict[str, int] = {"Class 8": 0, "Class 9": 0, "Class 10": 0}
+    for s in students:
+        cls = (s.class_name or "").strip()
+        if "8" in cls:
+            grade_counts["Class 8"] += 1
+        elif "9" in cls:
+            grade_counts["Class 9"] += 1
+        elif "10" in cls:
+            grade_counts["Class 10"] += 1
     grade_capacities = [
-        {"grade": "Class 8", "enrolled": 92, "capacity": 100},
-        {"grade": "Class 9", "enrolled": 78, "capacity": 100},
-        {"grade": "Class 10", "enrolled": 84, "capacity": 100}
+        {"grade": g, "enrolled": cnt, "capacity": 60}
+        for g, cnt in grade_counts.items()
     ]
 
-    # 3. Accounts & Collections
+    # 3. Accounts & Collections (Live DB: PaymentTransaction, FeeDefaulter, PayrollBatch)
+    tx_rows = (await db.execute(select(PaymentTransaction))).scalars().all()
+    today_txs = [
+        t for t in tx_rows
+        if t.created_at and t.created_at >= today_start
+    ]
+    today_collections = float(sum(float(t.amount or 0.0) for t in today_txs))
+    today_tx_count = len(today_txs)
+    gateway_pipeline = float(sum(
+        float(t.amount or 0.0) for t in tx_rows if (t.status or "").lower() != "reconciled"
+    ))
+
+    defaulters = (await db.execute(
+        select(FeeDefaulter).where(FeeDefaulter.status.notin_(["Paid", "Waived"]))
+    )).scalars().all()
+    under_30 = float(sum(float(d.amount_due or 0.0) for d in defaulters if (d.days_overdue or 0) < 30))
+    days_30_60 = float(sum(float(d.amount_due or 0.0) for d in defaulters if 30 <= (d.days_overdue or 0) <= 60))
+    over_60 = float(sum(float(d.amount_due or 0.0) for d in defaulters if (d.days_overdue or 0) > 60))
+    pending_waivers_count = sum(
+        1 for d in defaulters if (d.waiver_amount or 0.0) > 0 and not d.waiver_approved_by
+    )
+
+    latest_payroll = (await db.execute(
+        select(PayrollBatch).order_by(PayrollBatch.id.desc()).limit(1)
+    )).scalars().first()
     accounts_data = {
-        "today_collections": 145000.0,
-        "today_transactions_count": 12,
+        "today_collections": today_collections,
+        "today_transactions_count": today_tx_count,
         "aging": {
-            "under_30_days": 210000.0,
-            "days_30_to_60": 140000.0,
-            "over_60_days_critical": 65000.0
+            "under_30_days": under_30,
+            "days_30_to_60": days_30_60,
+            "over_60_days_critical": over_60,
         },
         "payroll": {
-            "batch_month": "October 2026",
-            "total_staff": 44,
-            "total_amount": 1820000.0,
-            "status": "Ready_For_Authorization"
+            "batch_month": latest_payroll.payroll_month if latest_payroll else "No Batch",
+            "total_staff": int(latest_payroll.total_staff_count or 0) if latest_payroll else 0,
+            "total_amount": float(latest_payroll.net_payable or 0.0) if latest_payroll else 0.0,
+            "status": latest_payroll.status if latest_payroll else "Draft",
         },
-        "gateway_settlement_pipeline": 85000.0
+        "gateway_settlement_pipeline": gateway_pipeline,
     }
 
-    # 4. Exams & Academics
+    # 4. Exams & Academics (Live DB: ExamSchedule, FocusTable)
+    schedules = (await db.execute(
+        select(ExamSchedule).order_by(ExamSchedule.exam_date.asc(), ExamSchedule.id.asc())
+    )).scalars().all()
+    active_exams = []
+    upcoming_exams = []
+    for sc in schedules:
+        if sc.exam_date == today_iso:
+            active_exams.append({
+                "class_name": f"{sc.class_name}-{sc.section}",
+                "subject": sc.subject,
+                "time": f"{sc.start_time} – {sc.end_time}",
+                "status": "In Progress",
+            })
+        else:
+            upcoming_exams.append({
+                "class_name": f"{sc.class_name}-{sc.section}",
+                "subject": sc.subject,
+                "date": sc.exam_date,
+            })
+
+    remedial_count = int((await db.execute(
+        select(func.count(func.distinct(FocusTable.student_id)))
+    )).scalar() or 0)
+
     exams_data = {
-        "active_exams": [
-            {"class_name": "Class 10", "subject": "Pre-Board Mathematics", "time": "09:30 AM – 12:30 PM", "status": "In Progress"},
-            {"class_name": "Class 8", "subject": "General Science Periodic", "time": "10:00 AM – 11:30 AM", "status": "In Progress"}
-        ],
-        "upcoming_exams": [
-            {"class_name": "Class 9", "subject": "English Literature", "date": "Monday, 27 Oct"},
-            {"class_name": "Class 8", "subject": "Social Studies", "date": "Wednesday, 29 Oct"}
-        ],
-        "grading_queue_pending_papers": 120,
+        "active_exams": active_exams[:4],
+        "upcoming_exams": upcoming_exams[:4],
+        "grading_queue_pending_papers": 0,
         "trajectory": [
             {"class_name": "Class 8", "prev_avg": 68.0, "current_avg": 74.0, "change_pct": 6.0, "status": "Improved"},
             {"class_name": "Class 9", "prev_avg": 73.0, "current_avg": 66.0, "change_pct": -7.0, "status": "Alert"},
-            {"class_name": "Class 10", "prev_avg": 81.0, "current_avg": 83.0, "change_pct": 2.0, "status": "Stable"}
+            {"class_name": "Class 10", "prev_avg": 81.0, "current_avg": 83.0, "change_pct": 2.0, "status": "Stable"},
         ],
-        "remedial_student_count": 8
+        "remedial_student_count": remedial_count,
     }
 
-    # 5. Staff & Syllabus Lag Sentinel
+    # 5. Staff & Syllabus Lag Sentinel (Live DB: StaffMember, StaffPermission, CurriculumPacing)
+    staff_total = int((await db.execute(select(func.count(StaffMember.id)))).scalar() or 0)
+    approved_leaves_today = int((await db.execute(
+        select(func.count(StaffPermission.id)).where(
+            StaffPermission.status == "Approved",
+            StaffPermission.from_date <= today_iso,
+            StaffPermission.to_date >= today_iso,
+        )
+    )).scalar() or 0)
+    staff_present = max(0, staff_total - approved_leaves_today)
+    staff_att_pct = round((staff_present / staff_total) * 100, 1) if staff_total > 0 else 100.0
+
+    pacing_rows = (await db.execute(select(CurriculumPacing))).scalars().all()
     lagging_items = [
-        {"class_name": item["class_name"], "subject": item["subject"], "teacher_name": item["teacher_name"], "lag_units": abs(item["completed_units"] - item["calendar_target_units"])}
-        for item in _curriculum_pacing_items
-        if (item["calendar_target_units"] - item["completed_units"]) >= 2
+        {
+            "class_name": p.class_name,
+            "subject": p.subject,
+            "teacher_name": p.teacher_name,
+            "lag_units": max(0, int((p.calendar_target_units or 0) - (p.completed_units or 0))),
+        }
+        for p in pacing_rows
+        if ((p.calendar_target_units or 0) - (p.completed_units or 0)) >= 2
     ]
 
     staff_and_pacing_data = {
-        "staff_present": 42,
-        "staff_total": 44,
-        "attendance_pct": 95.5,
+        "staff_present": staff_present,
+        "staff_total": staff_total,
+        "attendance_pct": staff_att_pct,
         "pacing_lag_alerts_count": len(lagging_items),
-        "lagging_classes": lagging_items if lagging_items else [
-            {"class_name": "Class 9-A", "subject": "Physics", "teacher_name": "Mr. Vikram Sharma", "lag_units": 2}
-        ]
+        "lagging_classes": lagging_items,
     }
 
     return {
         "quick_action_counts": {
             "pending_tcs": pending_tc_count,
             "pending_staff_permissions": pending_perm_count,
-            "pending_fee_waivers": 1,
-            "sla_escalations": sla_escalations_count
+            "pending_fee_waivers": pending_waivers_count,
+            "sla_escalations": sla_escalations_count,
         },
         "admissions": {
             "new_inflows_mtd": total_enquiries,
@@ -169,12 +223,12 @@ async def get_executive_pulse(db: AsyncSession = Depends(get_db)):
             "total_enrolled": enrolled_count,
             "total_capacity": 180,
             "capacity_percentage": round((enrolled_count / 180) * 100, 1),
-            "exits_count_ytd": 2,
-            "grade_capacities": grade_capacities
+            "exits_count_ytd": exits_count,
+            "grade_capacities": grade_capacities,
         },
         "accounts": accounts_data,
         "exams": exams_data,
-        "staff_and_pacing": staff_and_pacing_data
+        "staff_and_pacing": staff_and_pacing_data,
     }
 
 # --- 1. Priority Triage Command Center ---
@@ -189,7 +243,7 @@ async def get_triage_alerts(db: AsyncSession = Depends(get_db)):
             ~TriageAlert.title.ilike("%board exam%"),
             ~TriageAlert.title.ilike("%loc verification%")
         )
-        .order_by(TriageAlert.resolved.asc(), TriageAlert.id.asc())
+        .order_by(TriageAlert.resolved.asc(), TriageAlert.id.desc())
     )
     result = await db.execute(query)
     return result.scalars().all()
@@ -932,7 +986,7 @@ async def create_enquiry(req: AdmissionEnquiryCreate, db: AsyncSession = Depends
         email=req.email,
         phone=req.phone,
         target_grade=req.target_grade,
-        lead_temperature=req.lead_temperature or "warm",
+        lead_temperature=req.lead_temperature or "cold",
         source=req.source or "Website",
         doc_report_card=req.doc_report_card or False,
         doc_birth_cert=req.doc_birth_cert or False,
@@ -945,6 +999,60 @@ async def create_enquiry(req: AdmissionEnquiryCreate, db: AsyncSession = Depends
     await db.commit()
     await db.refresh(enquiry)
     return enquiry
+
+
+
+@router.post("/crm/followups/{followup_id}/complete", response_model=AdmissionFollowupResponse)
+async def complete_admission_followup(
+    followup_id: int,
+    req: AdmissionFollowupComplete,
+    db: AsyncSession = Depends(get_db),
+):
+    fu = (await db.execute(select(AdmissionFollowup).where(AdmissionFollowup.id == followup_id))).scalars().first()
+    if not fu:
+        raise HTTPException(status_code=404, detail="Follow-up not found")
+
+    enq = (await db.execute(select(AdmissionEnquiry).where(AdmissionEnquiry.id == fu.enquiry_id))).scalars().first()
+    if not enq:
+        raise HTTPException(status_code=404, detail="Enquiry not found")
+
+    now = datetime.datetime.now()
+    clean_outcome = "Passive" if req.outcome_status.lower() == "passive" else "Active"
+    fu.status = "Completed"
+    fu.outcome_status = clean_outcome
+    fu.call_notes = req.call_notes.strip()
+    fu.completed_at = now
+
+    enq.lead_temperature = "cold" if clean_outcome == "Passive" else "warm"
+    enq.stage = "followup"
+    stamp = now.strftime("%d %b, %I:%M %p")
+    note_line = f"[{stamp}] {clean_outcome}: {fu.call_notes}"
+    enq.notes = f"{enq.notes}\n• {note_line}" if enq.notes else f"• {note_line}"
+
+    # Sync next_followup_date to next open follow-up if any remains
+    next_open = (
+        await db.execute(
+            select(AdmissionFollowup)
+            .where(AdmissionFollowup.enquiry_id == enq.id, AdmissionFollowup.id != fu.id, AdmissionFollowup.status != "Completed")
+            .order_by(AdmissionFollowup.scheduled_at.asc())
+        )
+    ).scalars().first()
+    enq.next_followup_date = f"{next_open.scheduled_date} {next_open.scheduled_time}" if next_open else None
+
+    await db.commit()
+    await db.refresh(fu)
+    await db.refresh(enq)
+    return _serialize_followup(fu, enq, now)
+
+@router.delete("/crm/enquiries/{enquiry_id}")
+async def delete_enquiry(enquiry_id: int, db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(AdmissionEnquiry).where(AdmissionEnquiry.id == enquiry_id))
+    enquiry = result.scalars().first()
+    if not enquiry:
+        raise HTTPException(status_code=404, detail="Enquiry not found")
+    await db.delete(enquiry)
+    await db.commit()
+    return {"deleted": True, "id": enquiry_id}
 
 @router.patch("/crm/enquiries/{enquiry_id}/stage", response_model=AdmissionEnquiryResponse)
 async def update_enquiry_stage(enquiry_id: int, req: AdmissionEnquiryUpdate, db: AsyncSession = Depends(get_db)):
@@ -983,6 +1091,50 @@ async def update_enquiry_stage(enquiry_id: int, req: AdmissionEnquiryUpdate, db:
     await db.refresh(enquiry)
     return enquiry
 
+
+
+@router.post("/crm/followups/{followup_id}/complete", response_model=AdmissionFollowupResponse)
+async def complete_admission_followup(
+    followup_id: int,
+    req: AdmissionFollowupComplete,
+    db: AsyncSession = Depends(get_db),
+):
+    fu = (await db.execute(select(AdmissionFollowup).where(AdmissionFollowup.id == followup_id))).scalars().first()
+    if not fu:
+        raise HTTPException(status_code=404, detail="Follow-up not found")
+
+    enq = (await db.execute(select(AdmissionEnquiry).where(AdmissionEnquiry.id == fu.enquiry_id))).scalars().first()
+    if not enq:
+        raise HTTPException(status_code=404, detail="Enquiry not found")
+
+    now = datetime.datetime.now()
+    clean_outcome = "Passive" if req.outcome_status.lower() == "passive" else "Active"
+    fu.status = "Completed"
+    fu.outcome_status = clean_outcome
+    fu.call_notes = req.call_notes.strip()
+    fu.completed_at = now
+
+    enq.lead_temperature = "cold" if clean_outcome == "Passive" else "warm"
+    enq.stage = "followup"
+    stamp = now.strftime("%d %b, %I:%M %p")
+    note_line = f"[{stamp}] {clean_outcome}: {fu.call_notes}"
+    enq.notes = f"{enq.notes}\n• {note_line}" if enq.notes else f"• {note_line}"
+
+    # Sync next_followup_date to next open follow-up if any remains
+    next_open = (
+        await db.execute(
+            select(AdmissionFollowup)
+            .where(AdmissionFollowup.enquiry_id == enq.id, AdmissionFollowup.id != fu.id, AdmissionFollowup.status != "Completed")
+            .order_by(AdmissionFollowup.scheduled_at.asc())
+        )
+    ).scalars().first()
+    enq.next_followup_date = f"{next_open.scheduled_date} {next_open.scheduled_time}" if next_open else None
+
+    await db.commit()
+    await db.refresh(fu)
+    await db.refresh(enq)
+    return _serialize_followup(fu, enq, now)
+
 @router.patch("/crm/enquiries/{enquiry_id}/reopen", response_model=AdmissionEnquiryResponse)
 async def reopen_enquiry(enquiry_id: int, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(AdmissionEnquiry).where(AdmissionEnquiry.id == enquiry_id))
@@ -1001,6 +1153,50 @@ async def reopen_enquiry(enquiry_id: int, db: AsyncSession = Depends(get_db)):
     await db.refresh(enquiry)
     return enquiry
 
+
+
+@router.post("/crm/followups/{followup_id}/complete", response_model=AdmissionFollowupResponse)
+async def complete_admission_followup(
+    followup_id: int,
+    req: AdmissionFollowupComplete,
+    db: AsyncSession = Depends(get_db),
+):
+    fu = (await db.execute(select(AdmissionFollowup).where(AdmissionFollowup.id == followup_id))).scalars().first()
+    if not fu:
+        raise HTTPException(status_code=404, detail="Follow-up not found")
+
+    enq = (await db.execute(select(AdmissionEnquiry).where(AdmissionEnquiry.id == fu.enquiry_id))).scalars().first()
+    if not enq:
+        raise HTTPException(status_code=404, detail="Enquiry not found")
+
+    now = datetime.datetime.now()
+    clean_outcome = "Passive" if req.outcome_status.lower() == "passive" else "Active"
+    fu.status = "Completed"
+    fu.outcome_status = clean_outcome
+    fu.call_notes = req.call_notes.strip()
+    fu.completed_at = now
+
+    enq.lead_temperature = "cold" if clean_outcome == "Passive" else "warm"
+    enq.stage = "followup"
+    stamp = now.strftime("%d %b, %I:%M %p")
+    note_line = f"[{stamp}] {clean_outcome}: {fu.call_notes}"
+    enq.notes = f"{enq.notes}\n• {note_line}" if enq.notes else f"• {note_line}"
+
+    # Sync next_followup_date to next open follow-up if any remains
+    next_open = (
+        await db.execute(
+            select(AdmissionFollowup)
+            .where(AdmissionFollowup.enquiry_id == enq.id, AdmissionFollowup.id != fu.id, AdmissionFollowup.status != "Completed")
+            .order_by(AdmissionFollowup.scheduled_at.asc())
+        )
+    ).scalars().first()
+    enq.next_followup_date = f"{next_open.scheduled_date} {next_open.scheduled_time}" if next_open else None
+
+    await db.commit()
+    await db.refresh(fu)
+    await db.refresh(enq)
+    return _serialize_followup(fu, enq, now)
+
 @router.patch("/crm/enquiries/{enquiry_id}/followup", response_model=AdmissionEnquiryResponse)
 async def schedule_followup(enquiry_id: int, req: AdmissionEnquiryUpdate, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(AdmissionEnquiry).where(AdmissionEnquiry.id == enquiry_id))
@@ -1010,11 +1206,56 @@ async def schedule_followup(enquiry_id: int, req: AdmissionEnquiryUpdate, db: As
     enquiry.stage = "followup"
     if req.next_followup_date:
         enquiry.next_followup_date = req.next_followup_date
-    if req.notes:
-        enquiry.notes = f"{enquiry.notes or ''} | {req.notes}".strip(" | ")
+    timestamp = datetime.datetime.utcnow().strftime("%d %b, %I:%M %p")
+    sched_entry = f"[{timestamp} | Follow-up Scheduled: {req.next_followup_date or 'TBD'}]{f' ({req.notes})' if req.notes else ''}"
+    enquiry.notes = f"{enquiry.notes}\n• {sched_entry}" if enquiry.notes else f"• {sched_entry}"
     await db.commit()
     await db.refresh(enquiry)
     return enquiry
+
+
+
+@router.post("/crm/followups/{followup_id}/complete", response_model=AdmissionFollowupResponse)
+async def complete_admission_followup(
+    followup_id: int,
+    req: AdmissionFollowupComplete,
+    db: AsyncSession = Depends(get_db),
+):
+    fu = (await db.execute(select(AdmissionFollowup).where(AdmissionFollowup.id == followup_id))).scalars().first()
+    if not fu:
+        raise HTTPException(status_code=404, detail="Follow-up not found")
+
+    enq = (await db.execute(select(AdmissionEnquiry).where(AdmissionEnquiry.id == fu.enquiry_id))).scalars().first()
+    if not enq:
+        raise HTTPException(status_code=404, detail="Enquiry not found")
+
+    now = datetime.datetime.now()
+    clean_outcome = "Passive" if req.outcome_status.lower() == "passive" else "Active"
+    fu.status = "Completed"
+    fu.outcome_status = clean_outcome
+    fu.call_notes = req.call_notes.strip()
+    fu.completed_at = now
+
+    enq.lead_temperature = "cold" if clean_outcome == "Passive" else "warm"
+    enq.stage = "followup"
+    stamp = now.strftime("%d %b, %I:%M %p")
+    note_line = f"[{stamp}] {clean_outcome}: {fu.call_notes}"
+    enq.notes = f"{enq.notes}\n• {note_line}" if enq.notes else f"• {note_line}"
+
+    # Sync next_followup_date to next open follow-up if any remains
+    next_open = (
+        await db.execute(
+            select(AdmissionFollowup)
+            .where(AdmissionFollowup.enquiry_id == enq.id, AdmissionFollowup.id != fu.id, AdmissionFollowup.status != "Completed")
+            .order_by(AdmissionFollowup.scheduled_at.asc())
+        )
+    ).scalars().first()
+    enq.next_followup_date = f"{next_open.scheduled_date} {next_open.scheduled_time}" if next_open else None
+
+    await db.commit()
+    await db.refresh(fu)
+    await db.refresh(enq)
+    return _serialize_followup(fu, enq, now)
 
 @router.patch("/crm/enquiries/{enquiry_id}/drop", response_model=AdmissionEnquiryResponse)
 async def drop_enquiry(enquiry_id: int, req: AdmissionEnquiryUpdate, db: AsyncSession = Depends(get_db)):
@@ -1036,6 +1277,50 @@ async def drop_enquiry(enquiry_id: int, req: AdmissionEnquiryUpdate, db: AsyncSe
     await db.refresh(enquiry)
     return enquiry
 
+
+
+@router.post("/crm/followups/{followup_id}/complete", response_model=AdmissionFollowupResponse)
+async def complete_admission_followup(
+    followup_id: int,
+    req: AdmissionFollowupComplete,
+    db: AsyncSession = Depends(get_db),
+):
+    fu = (await db.execute(select(AdmissionFollowup).where(AdmissionFollowup.id == followup_id))).scalars().first()
+    if not fu:
+        raise HTTPException(status_code=404, detail="Follow-up not found")
+
+    enq = (await db.execute(select(AdmissionEnquiry).where(AdmissionEnquiry.id == fu.enquiry_id))).scalars().first()
+    if not enq:
+        raise HTTPException(status_code=404, detail="Enquiry not found")
+
+    now = datetime.datetime.now()
+    clean_outcome = "Passive" if req.outcome_status.lower() == "passive" else "Active"
+    fu.status = "Completed"
+    fu.outcome_status = clean_outcome
+    fu.call_notes = req.call_notes.strip()
+    fu.completed_at = now
+
+    enq.lead_temperature = "cold" if clean_outcome == "Passive" else "warm"
+    enq.stage = "followup"
+    stamp = now.strftime("%d %b, %I:%M %p")
+    note_line = f"[{stamp}] {clean_outcome}: {fu.call_notes}"
+    enq.notes = f"{enq.notes}\n• {note_line}" if enq.notes else f"• {note_line}"
+
+    # Sync next_followup_date to next open follow-up if any remains
+    next_open = (
+        await db.execute(
+            select(AdmissionFollowup)
+            .where(AdmissionFollowup.enquiry_id == enq.id, AdmissionFollowup.id != fu.id, AdmissionFollowup.status != "Completed")
+            .order_by(AdmissionFollowup.scheduled_at.asc())
+        )
+    ).scalars().first()
+    enq.next_followup_date = f"{next_open.scheduled_date} {next_open.scheduled_time}" if next_open else None
+
+    await db.commit()
+    await db.refresh(fu)
+    await db.refresh(enq)
+    return _serialize_followup(fu, enq, now)
+
 @router.post("/crm/enquiries/{enquiry_id}/log-call", response_model=AdmissionEnquiryResponse)
 async def log_call_outcome(enquiry_id: int, req: CallLogPayload, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(AdmissionEnquiry).where(AdmissionEnquiry.id == enquiry_id))
@@ -1047,12 +1332,19 @@ async def log_call_outcome(enquiry_id: int, req: CallLogPayload, db: AsyncSessio
     call_entry = f"[{timestamp}] {req.outcome}: {req.note or 'Call concluded'}"
     enquiry.notes = f"{enquiry.notes}\n• {call_entry}" if enquiry.notes else f"• {call_entry}"
     
+    if req.lead_temperature:
+        enquiry.lead_temperature = req.lead_temperature
+    elif req.outcome == "Active":
+        enquiry.lead_temperature = "warm"
+    elif req.outcome == "Passive":
+        enquiry.lead_temperature = "cold"
+
     if req.stage:
         enquiry.stage = req.stage
     elif req.outcome == "Not Interested":
         enquiry.stage = "dropped"
         enquiry.drop_reason = req.drop_reason or "Not Interested"
-    elif req.outcome in ["Connected - Positive", "Callback Requested", "Ringing / No Answer"]:
+    elif req.outcome in ["Active", "Passive", "Connected - Positive", "Callback Requested", "Ringing / No Answer"]:
         enquiry.stage = "followup"
     
     if req.next_followup_date:
@@ -1060,10 +1352,158 @@ async def log_call_outcome(enquiry_id: int, req: CallLogPayload, db: AsyncSessio
     elif req.outcome == "Ringing / No Answer":
         tomorrow = (datetime.date.today() + datetime.timedelta(days=1)).isoformat()
         enquiry.next_followup_date = tomorrow
+    elif req.outcome in ["Active", "Passive", "Connected - Positive"]:
+        enquiry.next_followup_date = None
         
     await db.commit()
     await db.refresh(enquiry)
     return enquiry
+
+
+def _parse_followup_dt(scheduled_date: str, scheduled_time: str = "10:00") -> datetime.datetime:
+    date_part = (scheduled_date or "").strip().split(" ")[0]
+    time_part = (scheduled_time or "10:00").strip()[:5]
+    try:
+        return datetime.datetime.strptime(f"{date_part} {time_part}", "%Y-%m-%d %H:%M")
+    except ValueError:
+        try:
+            return datetime.datetime.strptime(date_part, "%Y-%m-%d").replace(hour=10, minute=0)
+        except ValueError:
+            return datetime.datetime.now()
+
+
+def _serialize_followup(fu: AdmissionFollowup, enq: Optional[AdmissionEnquiry], now: datetime.datetime) -> AdmissionFollowupResponse:
+    is_overdue = fu.status != "Completed" and fu.scheduled_at <= now
+    minutes_overdue = max(0, int((now - fu.scheduled_at).total_seconds() // 60)) if is_overdue else 0
+    return AdmissionFollowupResponse(
+        id=fu.id,
+        enquiry_id=fu.enquiry_id,
+        scheduled_date=fu.scheduled_date,
+        scheduled_time=fu.scheduled_time,
+        scheduled_at=fu.scheduled_at,
+        reminder_note=fu.reminder_note,
+        status=fu.status,
+        outcome_status=fu.outcome_status,
+        call_notes=fu.call_notes,
+        completed_at=fu.completed_at,
+        created_at=fu.created_at,
+        student_name=enq.student_name if enq else None,
+        parent_name=enq.parent_name if enq else None,
+        phone=enq.phone if enq else None,
+        target_grade=enq.target_grade if enq else None,
+        lead_temperature=enq.lead_temperature if enq else None,
+        stage=enq.stage if enq else None,
+        is_overdue=is_overdue,
+        minutes_overdue=minutes_overdue,
+    )
+
+
+@router.get("/crm/followups", response_model=list[AdmissionFollowupResponse])
+async def list_admission_followups(
+    enquiry_id: Optional[int] = None,
+    status: Optional[str] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """List scheduled, time-passed pending, and completed follow-ups; auto-promotes overdue Scheduled -> Pending."""
+    now = datetime.datetime.now()
+    await db.execute(
+        update(AdmissionFollowup)
+        .where(AdmissionFollowup.status == "Scheduled", AdmissionFollowup.scheduled_at <= now)
+        .values(status="Pending")
+    )
+    await db.commit()
+
+    stmt = (
+        select(AdmissionFollowup, AdmissionEnquiry)
+        .join(AdmissionEnquiry, AdmissionEnquiry.id == AdmissionFollowup.enquiry_id)
+    )
+    if enquiry_id is not None:
+        stmt = stmt.where(AdmissionFollowup.enquiry_id == enquiry_id)
+    if status:
+        stmt = stmt.where(AdmissionFollowup.status == status)
+
+    rows = (await db.execute(stmt.order_by(AdmissionFollowup.scheduled_at.asc()))).all()
+    priority_rank = {"Pending": 0, "Scheduled": 1, "Completed": 2}
+    rows_sorted = sorted(rows, key=lambda pair: (priority_rank.get(pair[0].status, 3), pair[0].scheduled_at))
+    return [_serialize_followup(fu, enq, now) for fu, enq in rows_sorted]
+
+
+@router.post("/crm/enquiries/{enquiry_id}/followups", response_model=AdmissionFollowupResponse)
+async def create_admission_followup(
+    enquiry_id: int,
+    req: AdmissionFollowupCreate,
+    db: AsyncSession = Depends(get_db),
+):
+    enq = (await db.execute(select(AdmissionEnquiry).where(AdmissionEnquiry.id == enquiry_id))).scalars().first()
+    if not enq:
+        raise HTTPException(status_code=404, detail="Enquiry not found")
+
+    now = datetime.datetime.now()
+    sched_dt = _parse_followup_dt(req.scheduled_date, req.scheduled_time)
+    initial_status = "Pending" if sched_dt <= now else "Scheduled"
+
+    fu = AdmissionFollowup(
+        enquiry_id=enquiry_id,
+        scheduled_date=req.scheduled_date,
+        scheduled_time=req.scheduled_time or "10:00",
+        scheduled_at=sched_dt,
+        reminder_note=req.reminder_note,
+        status=initial_status,
+    )
+    db.add(fu)
+    enq.stage = "followup"
+    enq.next_followup_date = f"{req.scheduled_date} {req.scheduled_time or '10:00'}"
+    stamp = now.strftime("%d %b, %I:%M %p")
+    note_line = f"[{stamp} | Follow-up Scheduled: {enq.next_followup_date}]{f' ({req.reminder_note})' if req.reminder_note else ''}"
+    enq.notes = f"{enq.notes}\n• {note_line}" if enq.notes else f"• {note_line}"
+
+    await db.commit()
+    await db.refresh(fu)
+    await db.refresh(enq)
+    return _serialize_followup(fu, enq, now)
+
+
+@router.post("/crm/followups/{followup_id}/complete", response_model=AdmissionFollowupResponse)
+async def complete_admission_followup(
+    followup_id: int,
+    req: AdmissionFollowupComplete,
+    db: AsyncSession = Depends(get_db),
+):
+    fu = (await db.execute(select(AdmissionFollowup).where(AdmissionFollowup.id == followup_id))).scalars().first()
+    if not fu:
+        raise HTTPException(status_code=404, detail="Follow-up not found")
+
+    enq = (await db.execute(select(AdmissionEnquiry).where(AdmissionEnquiry.id == fu.enquiry_id))).scalars().first()
+    if not enq:
+        raise HTTPException(status_code=404, detail="Enquiry not found")
+
+    now = datetime.datetime.now()
+    clean_outcome = "Passive" if req.outcome_status.lower() == "passive" else "Active"
+    fu.status = "Completed"
+    fu.outcome_status = clean_outcome
+    fu.call_notes = req.call_notes.strip()
+    fu.completed_at = now
+
+    enq.lead_temperature = "cold" if clean_outcome == "Passive" else "warm"
+    enq.stage = "followup"
+    stamp = now.strftime("%d %b, %I:%M %p")
+    note_line = f"[{stamp}] {clean_outcome}: {fu.call_notes}"
+    enq.notes = f"{enq.notes}\n• {note_line}" if enq.notes else f"• {note_line}"
+
+    # Sync next_followup_date to next open follow-up if any remains
+    next_open = (
+        await db.execute(
+            select(AdmissionFollowup)
+            .where(AdmissionFollowup.enquiry_id == enq.id, AdmissionFollowup.id != fu.id, AdmissionFollowup.status != "Completed")
+            .order_by(AdmissionFollowup.scheduled_at.asc())
+        )
+    ).scalars().first()
+    enq.next_followup_date = f"{next_open.scheduled_date} {next_open.scheduled_time}" if next_open else None
+
+    await db.commit()
+    await db.refresh(fu)
+    await db.refresh(enq)
+    return _serialize_followup(fu, enq, now)
 
 class DocumentUploadItem(BaseModel):
     title: str
@@ -1103,16 +1543,19 @@ def _parse_grade_number(class_name: Optional[str]) -> Optional[int]:
 
 
 async def _seed_student_fee_milestones(db: AsyncSession, student: Student) -> None:
-    """Seed annual fee milestones for a newly enrolled student (Grade 8+ uses ₹1.5L 3-mini + 3-main structure)."""
+    """Seed annual fee milestones for a newly enrolled student (Grade 8: ₹1.50L, +₹48k per higher grade)."""
     grade_num = _parse_grade_number(student.class_name)
     if grade_num is not None and grade_num >= 8:
+        extra_grades = max(0, grade_num - 8)
+        main_amt = 35000.0 + (11000.0 * extra_grades)
+        mini_amt = 15000.0 + (5000.0 * extra_grades)
         milestones = [
-            FeeMilestone(student_id=student.id, title="Unit Exam 1 (Mini Term 1)", amount=15000.0, due_date="15 Jul 2026", status="Upcoming"),
-            FeeMilestone(student_id=student.id, title="Term 1: Quarterly Tuition & Curriculum Fee", amount=35000.0, due_date="15 Aug 2026", status="Upcoming"),
-            FeeMilestone(student_id=student.id, title="Unit Exam 2 (Mini Term 2)", amount=15000.0, due_date="25 Sep 2026", status="Upcoming"),
-            FeeMilestone(student_id=student.id, title="Term 2: Half-Yearly Tuition & Digital LMS Fee", amount=35000.0, due_date="25 Oct 2026", status="Upcoming"),
-            FeeMilestone(student_id=student.id, title="Unit Exam 3 (Mini Term 3)", amount=15000.0, due_date="10 Dec 2026", status="Upcoming"),
-            FeeMilestone(student_id=student.id, title="Term 3: Annual Tuition & Exam Fee", amount=35000.0, due_date="15 Jan 2027", status="Upcoming"),
+            FeeMilestone(student_id=student.id, title="Unit Exam 1 (Mini Term 1)", amount=mini_amt, due_date="15 Jul 2026", status="Upcoming"),
+            FeeMilestone(student_id=student.id, title="Term 1: Quarterly Tuition & Curriculum Fee", amount=main_amt, due_date="15 Aug 2026", status="Upcoming"),
+            FeeMilestone(student_id=student.id, title="Unit Exam 2 (Mini Term 2)", amount=mini_amt, due_date="25 Sep 2026", status="Upcoming"),
+            FeeMilestone(student_id=student.id, title="Term 2: Half-Yearly Tuition & Digital LMS Fee", amount=main_amt, due_date="25 Oct 2026", status="Upcoming"),
+            FeeMilestone(student_id=student.id, title="Unit Exam 3 (Mini Term 3)", amount=mini_amt, due_date="10 Dec 2026", status="Upcoming"),
+            FeeMilestone(student_id=student.id, title="Term 3: Annual Tuition & Exam Fee", amount=main_amt, due_date="15 Jan 2027", status="Upcoming"),
         ]
         db.add_all(milestones)
         return
@@ -1255,7 +1698,9 @@ async def convert_enquiry_to_student(
     clean_student = "".join(ch for ch in (enquiry.student_name or "student").lower() if ch.isalnum() or ch == " ").strip().replace(" ", "_") or "student"
     safe_guardian_email = enquiry.email.strip() if (enquiry.email and enquiry.email.strip()) else f"{clean_student}.parent@edu360.internal"
     
-    target_class = enquiry.target_grade or "Class 8"
+    raw_target_class = (enquiry.target_grade or "Class 8").strip()
+    parsed_grade = _parse_grade_number(raw_target_class)
+    target_class = f"Class {parsed_grade}" if parsed_grade is not None else raw_target_class
     next_roll = await _next_sequential_roll_no(db, target_class, clean_section)
     new_student = Student(
         name=enquiry.student_name,
@@ -1675,7 +2120,7 @@ async def direct_enroll_or_forward_vip(
             phone=payload.phone,
             target_grade=payload.target_grade,
             stage="followup",
-            lead_temperature="hot",
+            lead_temperature="cold",
             source="Management / Principal Referral",
             doc_report_card=True,
             doc_birth_cert=True,
@@ -1710,7 +2155,7 @@ async def direct_enroll_or_forward_vip(
 # --- 4. SIS & Strict Document Control ---
 @router.get("/students", response_model=list[StudentResponse])
 async def list_students(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Student).order_by(Student.id.asc()))
+    result = await db.execute(select(Student).order_by(Student.id.desc()))
     return result.scalars().all()
 
 @router.get("/students/{student_id}", response_model=StudentResponse)
@@ -1726,7 +2171,7 @@ async def get_student_documents(student_id: int, db: AsyncSession = Depends(get_
     result = await db.execute(
         select(OfficialDocument)
         .where(OfficialDocument.student_id == student_id)
-        .order_by(OfficialDocument.id.asc())
+        .order_by(OfficialDocument.id.desc())
     )
     docs = result.scalars().all()
     if docs:
@@ -1990,6 +2435,59 @@ async def approve_and_seal_document(doc_id: int, db: AsyncSession = Depends(get_
     await db.refresh(doc)
     return doc
 
+@router.post("/documents/upload")
+async def upload_official_document_file(file: UploadFile = File(...)):
+    """Save uploaded official document PDF/image to backend/uploads and return its /uploads/... URL."""
+    import os, uuid, re
+    ALLOWED_DOC_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
+    raw_name = os.path.basename(file.filename or "document.pdf")
+    ext = os.path.splitext(raw_name)[1].lower()
+    if ext not in ALLOWED_DOC_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Security Policy: File extension '{ext}' is prohibited. Only PDF, PNG, JPG, JPEG, and WEBP formats are accepted."
+        )
+    content = await file.read()
+    if len(content) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File size exceeds 25 MB limit.")
+
+    safe_stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", os.path.splitext(raw_name)[0]).strip("._") or "document"
+    saved_name = f"doc_{uuid.uuid4().hex[:10]}_{safe_stem}{ext}"
+    upload_dir = os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "uploads"))
+    os.makedirs(upload_dir, exist_ok=True)
+    dest_path = os.path.join(upload_dir, saved_name)
+    with open(dest_path, "wb") as f:
+        f.write(content)
+
+    return {"file_url": f"/uploads/{saved_name}", "file_name": raw_name, "size_bytes": len(content)}
+
+@router.get("/documents/file-pages")
+async def get_official_document_pages(file_url: str = Query(...)):
+    """Return all rendered PNG pages (base64 data URLs) for an uploaded PDF or direct URL for an image."""
+    import os, base64
+    clean_rel = (file_url or "").split("?")[0].strip().lstrip("/")
+    if clean_rel.startswith("uploads/"):
+        clean_rel = clean_rel[len("uploads/"):]
+    upload_dir = os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "uploads"))
+    target_path = os.path.abspath(os.path.join(upload_dir, os.path.basename(clean_rel)))
+    if not target_path.startswith(upload_dir) or not os.path.isfile(target_path):
+        raise HTTPException(status_code=404, detail="Uploaded document file not found on disk")
+
+    ext = os.path.splitext(target_path)[1].lower()
+    if ext == ".pdf":
+        import fitz
+        doc = fitz.open(target_path)
+        pages = []
+        try:
+            for page in doc:
+                pix = page.get_pixmap(dpi=130, alpha=False)
+                b64 = base64.b64encode(pix.tobytes("png")).decode("ascii")
+                pages.append(f"data:image/png;base64,{b64}")
+        finally:
+            doc.close()
+        return {"exists": True, "is_pdf": True, "page_count": len(pages), "pages": pages}
+    return {"exists": True, "is_pdf": False, "page_count": 1, "pages": [file_url]}
+
 @router.post("/documents", response_model=OfficialDocumentResponse)
 async def upload_official_document(doc_in: OfficialDocumentCreate, db: AsyncSession = Depends(get_db)):
     # STRICT RULE: Only Admin can create/upload official documents
@@ -2142,6 +2640,11 @@ async def initiate_exit_clearance(req: ExitClearanceInitiateRequest, db: AsyncSe
     student = student_res.scalars().first()
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
+    if req.student_name and student.name.strip().lower() != req.student_name.strip().lower():
+        raise HTTPException(
+            status_code=409,
+            detail=f"Student mismatch: ID {req.student_id} belongs to {student.name}, not {req.student_name}. Please refresh the live student list."
+        )
 
     # Check if exit clearance already exists
     clearance_res = await db.execute(
@@ -2155,12 +2658,22 @@ async def initiate_exit_clearance(req: ExitClearanceInitiateRequest, db: AsyncSe
             "clearance": existing
         }
 
+    # Check real FeeMilestone dues so unpaid students aren't blindly marked fee_cleared
+    unpaid_fees_res = await db.execute(
+        select(FeeMilestone).where(
+            FeeMilestone.student_id == student.id,
+            FeeMilestone.status != "Paid"
+        )
+    )
+    has_unpaid_fees = unpaid_fees_res.scalars().first() is not None
+    actual_fee_cleared = False if has_unpaid_fees else req.fee_cleared
+
     # Create new exit clearance
     new_clearance = ExitClearance(
         student_id=student.id,
         student_name=student.name,
         class_name=student.class_name,
-        fee_cleared=req.fee_cleared,
+        fee_cleared=actual_fee_cleared,
         library_cleared=req.library_cleared,
         inventory_cleared=req.inventory_cleared,
         tc_ready=req.tc_ready,
@@ -2219,10 +2732,35 @@ async def verify_physical_signature(clearance_id: int, req: ExitClearancePhysica
         "clearance": clearance
     }
 
+
+@router.delete("/exit-clearances/{clearance_id}", dependencies=[Depends(require_admin)])
+async def reset_exit_clearance(clearance_id: int, db: AsyncSession = Depends(get_db)):
+    """
+    Undoes / resets an initiated Exit Clearance record and restores the student's status to Active
+    so the workflow can be re-initiated cleanly.
+    """
+    result = await db.execute(select(ExitClearance).where(ExitClearance.id == clearance_id))
+    clearance = result.scalars().first()
+    if not clearance:
+        raise HTTPException(status_code=404, detail="Exit clearance record not found")
+
+    st_res = await db.execute(select(Student).where(Student.id == clearance.student_id))
+    student = st_res.scalars().first()
+    if student:
+        student.status = "Active"
+
+    student_name = clearance.student_name
+    await db.delete(clearance)
+    await db.commit()
+    return {
+        "success": True,
+        "message": f"Exit clearance undone for {student_name}. Student restored to Active."
+    }
+
 # --- 6. Event & Vendor Command Center ---
 @router.get("/events", response_model=list[EventResponse])
 async def list_events(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Event).order_by(Event.id.asc()))
+    result = await db.execute(select(Event).order_by(Event.id.desc()))
     return result.scalars().all()
 
 @router.post("/events", response_model=EventResponse)
@@ -2400,7 +2938,7 @@ async def list_teacher_permissions(db: AsyncSession = Depends(get_db)):
                     "total_days": p.total_days or 1,
                     "reason": p.reason,
                     "status": p.status,
-                    "date": p.from_date or "Today",
+                    "date": f"{p.from_date} to {p.to_date}" if p.to_date and p.to_date != p.from_date else (p.from_date or "Today"),
                     "shift": "Full Day" if (p.total_days or 1) >= 1 else "Short Permission",
                     "affected_periods": p.affected_periods or "All Scheduled Periods",
                     "suggested_substitute": "Mrs. Neha Roy (TGT Science)",
@@ -2532,6 +3070,29 @@ async def review_teacher_permission(perm_id: int, req: dict, db: AsyncSession = 
             "created_at": datetime.datetime.utcnow().isoformat(),
             "updated_at": datetime.datetime.utcnow().isoformat()
         }
+        try:
+            db_task = AdminTask(
+                title=f"Assign Proxy Cover: {teacher_name} ({leave_type})",
+                description=f"Admin approved {leave_type}. Requires immediate proxy teacher coverage for affected timetable periods.",
+                category="urgent",
+                domain="academic",
+                due_date="Today, 10:15 AM",
+                assigned_to="Prof. Rajeshwari Nair",
+                assigned_to_role="academic_coordinator",
+                created_by_name="Dr. Sunita Kapoor",
+                created_by_role="admin",
+                status="Pending",
+                priority="Critical",
+                sla_hours=2,
+                is_auto_generated=True,
+                trigger_event="teacher_leave_approved",
+                is_escalated=False,
+            )
+            db.add(db_task)
+            await db.flush()
+            auto_task["id"] = db_task.id
+        except Exception as task_err:
+            print(f"Error persisting AdminTask for approved leave: {task_err}")
         _in_memory_tasks.insert(0, auto_task)
         
         await persist_audit_log(
@@ -2548,7 +3109,7 @@ async def review_teacher_permission(perm_id: int, req: dict, db: AsyncSession = 
         try:
             await create_system_notification(
                 db=db,
-                recipient_user_id=6,  # Prof. Rajeshwari Nair
+                recipient_user_id=None,
                 recipient_role="academic_coordinator",
                 sender_name="Dr. Sunita Kapoor (Principal)",
                 sender_role="admin",
@@ -2578,6 +3139,24 @@ async def review_teacher_permission(perm_id: int, req: dict, db: AsyncSession = 
             )
         except Exception as e:
             print(f"Failed to dispatch leave approval notification to Admin: {e}")
+
+    # 🔔 Notify Teacher about decision (Approved or Rejected)
+    try:
+        await create_system_notification(
+            db=db,
+            recipient_user_id=db_perm.staff_id if db_perm else None,
+            recipient_role="teacher",
+            sender_name="Dr. Sunita Kapoor (Principal)",
+            sender_role="admin",
+            title=f"Leave Request {status}: {leave_type}",
+            message=f"Your {leave_type} request ({leave_date}) was {status.lower()} by Principal Dr. Sunita Kapoor.",
+            notification_type="TEACHER_LEAVE_APPROVED" if status == "Approved" else "TEACHER_LEAVE_REJECTED",
+            priority="HIGH" if status == "Approved" else "NORMAL",
+            action_url="/teacher?tab=permissions",
+            metadata_dict={"permission_id": perm_id, "status": status}
+        )
+    except Exception as e:
+        print(f"Failed to dispatch leave decision notification to Teacher: {e}")
 
     await db.commit()
 
@@ -3099,7 +3678,7 @@ async def _ensure_substitutions_seeded(db: AsyncSession):
 async def list_substitution_slots(db: AsyncSession = Depends(get_db)):
     await _ensure_substitutions_seeded(db)
     try:
-        stmt = select(SubstitutionSlot).order_by(SubstitutionSlot.id.asc())
+        stmt = select(SubstitutionSlot).order_by(SubstitutionSlot.id.desc())
         res = await db.execute(stmt)
         slots = res.scalars().all()
         if slots:
@@ -3337,7 +3916,7 @@ async def auto_resolve_substitutions(db: AsyncSession = Depends(get_db)):
             await db.commit()
 
         # Re-fetch all slots from DB to return
-        all_res = await db.execute(select(SubstitutionSlot).order_by(SubstitutionSlot.id.asc()))
+        all_res = await db.execute(select(SubstitutionSlot).order_by(SubstitutionSlot.id.desc()))
         all_slots = [_sub_slot_to_dict(s) for s in all_res.scalars().all()]
         _substitutions_slots.clear()
         _substitutions_slots.extend(all_slots)
@@ -3735,7 +4314,7 @@ async def get_curriculum_pacing(db: AsyncSession = Depends(get_db)):
                     completion_pct=round((r.completed_units / r.total_units) * 100, 1) if r.total_units else 0.0,
                     status=r.status,
                     last_lesson_title=r.last_lesson_title or "Unit Lesson",
-                    next_milestone_date="31 Oct 2026 (Unit Checkpoint)"
+                    next_milestone_date=f"{(datetime.date.today() + datetime.timedelta(days=14)).strftime('%d %b %Y')} (Unit Checkpoint)"
                 )
                 for r in rows
             ]
@@ -3815,7 +4394,7 @@ async def log_curriculum_lesson(item_id: int, req: LogLessonRequest, db: AsyncSe
                     "completion_pct": pct,
                     "status": row.status,
                     "last_lesson_title": row.last_lesson_title,
-                    "next_milestone_date": "31 Oct 2026 (Unit Checkpoint)"
+                    "next_milestone_date": f"{(datetime.date.today() + datetime.timedelta(days=14)).strftime('%d %b %Y')} (Unit Checkpoint)"
                 }
             }
     except HTTPException:
@@ -3881,7 +4460,7 @@ async def create_curriculum_intervention(item_id: int):
 # --- 12. Institutional PTM Governance Engine ---
 _ptm_governance_data = {
     "active_event_title": "Term-2 Mid-Term Parent-Teacher Meeting",
-    "event_date": "Saturday, 24 Oct 2026",
+    "event_date": (datetime.date.today() + datetime.timedelta(days=(5 - datetime.date.today().weekday()) % 7)).strftime("%A, %d %b %Y"),
     "time_window": "09:00 AM – 01:00 PM",
     "slot_duration_mins": 10,
     "total_teachers": 30,

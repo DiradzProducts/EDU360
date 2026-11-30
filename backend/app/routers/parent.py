@@ -929,7 +929,21 @@ from app.schemas.schemas import (
 
 @router.get("/ptm/event-config", response_model=PTMEventConfigResponse)
 @router.get("/ptm/config", response_model=PTMEventConfigResponse)
-async def get_parent_ptm_event_config():
+async def get_parent_ptm_event_config(db: AsyncSession = Depends(get_db)):
+    from app.models.models import PTMEvent
+    res = await db.execute(select(PTMEvent).order_by(PTMEvent.id.desc()))
+    latest = res.scalars().first()
+    if latest:
+        date_str = f"{latest.start_date} – {latest.end_date}" if latest.end_date and latest.end_date != latest.start_date else latest.start_date
+        return {
+            **_ptm_event_config,
+            "id": str(latest.id),
+            "title": latest.title,
+            "event_date": date_str,
+            "school_start_time": latest.start_time,
+            "school_end_time": latest.end_time,
+            "slot_duration_mins": latest.slot_duration_mins or 10,
+        }
     return _ptm_event_config
 
 @router.get("/ptm/slots", response_model=list[PTMSlotResponse])

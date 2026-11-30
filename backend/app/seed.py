@@ -36,8 +36,8 @@ async def seed_data():
 
             # Subject Faculty & Teachers
             User(id=2, name="Mrs. Ananya Verma", username="teacher_mat", email="ananya.verma@edu360.internal", password="Password123", role="teacher", avatar="https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=150", phone="+91 98111 00002"), # Mathematics & Class 8-B Homeroom
-            User(id=12, name="Dr. K. Raman", username="teacher_sci", email="raman.k@edu360.internal", password="Password123", role="teacher", avatar="https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150", phone="+91 98111 22332"), # Physics & Science
-            User(id=13, name="Mrs. S. Sen", username="teacher_chem", email="s.sen@edu360.internal", password="Password123", role="teacher", avatar="https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=150", phone="+91 98111 22333"), # Chemistry
+            User(id=12, name="Dr. K. Raman", username="teacher_phy", email="raman.k@edu360.internal", password="Password123", role="teacher", avatar="https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150", phone="+91 98111 22332"), # Physics & Science
+            User(id=13, name="Mrs. S. Sen", username="teacher_che", email="s.sen@edu360.internal", password="Password123", role="teacher", avatar="https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=150", phone="+91 98111 22333"), # Chemistry
             User(id=14, name="Mrs. Sunitha Rao", username="teacher_eng", email="sunitha.rao@edu360.internal", password="Password123", role="teacher", avatar="https://images.unsplash.com/photo-1580489944761-15a19d654956?w=150", phone="+91 98111 22331"), # English Literature
             User(id=15, name="Mrs. Kalyani Murthy", username="teacher_soc", email="kalyani.m@edu360.internal", password="Password123", role="teacher", avatar="https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150", phone="+91 98111 22335"), # Social Science
             User(id=16, name="Dr. Shalini Gupta", username="teacher_bio", email="shalini.gupta@edu360.internal", password="Password123", role="teacher", avatar="https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=150", phone="+91 98111 22336"), # Biology
@@ -2696,6 +2696,182 @@ async def seed_data():
 
         await db.commit()
         print("EDU360 seed data populated successfully!")
+
+
+async def ensure_subject_teachers_and_live_classes():
+    """
+    Idempotently ensures all 5 Class 8-B subject teachers (Math, Physics, Chemistry, English, Computers),
+    their AcademicSubject rows, and their independent LiveClass rows exist without disturbing existing data.
+    """
+    from sqlalchemy import select, text
+    async with AsyncSessionLocal() as db:
+        # Sync PostgreSQL sequences so auto-increment inserts never collide with explicitly seeded IDs
+        for tbl in ("users", "students", "academic_subjects", "live_classes"):
+            try:
+                await db.execute(
+                    text(f"SELECT setval(pg_get_serial_sequence('{tbl}', 'id'), COALESCE((SELECT MAX(id) FROM {tbl}), 1))")
+                )
+            except Exception:
+                pass
+        subject_teachers = [
+            {"email": "ananya.verma@edu360.internal", "username": "teacher_mat", "name": "Mrs. Ananya Verma", "phone": "+91 98111 00002", "subject": "Mathematics", "code": "MATH-801", "period": "Period 1 (08:30 AM)", "room": "Room 204", "live_id": 1, "live_title": "Class 8B Mathematics: Quadratic Equations & Factorization", "live_slug": "class-8b-mathematics"},
+            {"email": "raman.k@edu360.internal", "username": "teacher_phy", "name": "Dr. K. Raman", "phone": "+91 98111 22332", "subject": "Physics", "code": "PHYS-802", "period": "Period 2 (09:30 AM)", "room": "Physics Lab 1", "live_id": 102, "live_title": "Class 8B Physics: Optics & Laws of Motion", "live_slug": "class-8b-physics"},
+            {"email": "s.sen@edu360.internal", "username": "teacher_che", "name": "Mrs. S. Sen", "phone": "+91 98111 22333", "subject": "Chemistry", "code": "CHEM-803", "period": "Period 4 (11:30 AM)", "room": "Chemistry Lab", "live_id": 103, "live_title": "Class 8B Chemistry: Atomic Structure & Bonding", "live_slug": "class-8b-chemistry"},
+            {"email": "sunitha.rao@edu360.internal", "username": "teacher_eng", "name": "Mrs. Sunitha Rao", "phone": "+91 98111 22331", "subject": "English Literature", "code": "ENG-804", "period": "Period 5 (01:15 PM)", "room": "Room 204", "live_id": 104, "live_title": "Class 8B English: Rhetoric & Literary Analysis", "live_slug": "class-8b-english"},
+            {"email": "neha.gupta@edu360.internal", "username": "teacher_cs", "name": "Mrs. Neha Gupta", "phone": "+91 98111 22336", "subject": "Computer Science", "code": "CS-805", "period": "Period 6 (02:15 PM)", "room": "Computer Lab 2", "live_id": 105, "live_title": "Class 8B Computer Science: Python & Data Structures", "live_slug": "class-8b-computers"},
+        ]
+
+        for item in subject_teachers:
+            u_res = await db.execute(select(User).where(User.email == item["email"]))
+            u = u_res.scalars().first()
+            if not u:
+                u = User(
+                    name=item["name"],
+                    username=item["username"],
+                    email=item["email"],
+                    password="Password123",
+                    role="teacher",
+                    phone=item["phone"],
+                )
+                db.add(u)
+                await db.flush()
+            elif u.username != item["username"]:
+                taken_res = await db.execute(select(User).where(User.username == item["username"], User.id != u.id))
+                if not taken_res.scalars().first():
+                    u.username = item["username"]
+                    await db.flush()
+
+            s_res = await db.execute(select(AcademicSubject).where(AcademicSubject.code == item["code"]))
+            if not s_res.scalars().first():
+                db.add(AcademicSubject(
+                    code=item["code"],
+                    name=item["subject"],
+                    faculty_name=item["name"],
+                    period_slot=item["period"],
+                    class_name="Class 8",
+                    section="B",
+                    planned_sessions=24,
+                    room=item["room"],
+                ))
+
+            lc_res = await db.execute(select(LiveClass).where(LiveClass.id == item["live_id"]))
+            if not lc_res.scalars().first():
+                db.add(LiveClass(
+                    id=item["live_id"],
+                    title=item["live_title"],
+                    subject=item["subject"],
+                    class_name="Class 8B",
+                    teacher_id=u.id,
+                    teacher_name=item["name"],
+                    scheduled_time=item["period"],
+                    duration_mins=45,
+                    status="scheduled",
+                    meet_url=f"https://meet.edu360.internal/room/{item['live_slug']}",
+                ))
+
+        # Idempotent Exit Clearance Test Candidate (Rohan Deshmukh + Parent Suresh Deshmukh)
+        p_res = await db.execute(select(User).where(User.email == "suresh.deshmukh@example.com"))
+        p_user = p_res.scalars().first()
+        if not p_user:
+            p_user = User(
+                name="Mr. Suresh Deshmukh",
+                username="parent_rohan",
+                email="suresh.deshmukh@example.com",
+                password="Password123",
+                role="parent",
+                phone="+91 98222 33445",
+            )
+            db.add(p_user)
+            await db.flush()
+
+        st_u_res = await db.execute(select(User).where(User.email == "rohan.deshmukh@edu360.internal"))
+        st_user = st_u_res.scalars().first()
+        if not st_user:
+            st_user = User(
+                name="Rohan Deshmukh",
+                username="student_rohan",
+                email="rohan.deshmukh@edu360.internal",
+                password="Password123",
+                role="student",
+                phone="+91 98222 33446",
+            )
+            db.add(st_user)
+            await db.flush()
+
+        st_res = await db.execute(select(Student).where(Student.admission_no == "EDU-2025-032-TC"))
+        if not st_res.scalars().first():
+            id32_res = await db.execute(select(Student).where(Student.id == 32))
+            student_kwargs = dict(
+                user_id=st_user.id,
+                parent_user_id=p_user.id,
+                name="Rohan Deshmukh",
+                roll_no="32",
+                class_name="Class 8",
+                section="B",
+                admission_no="EDU-2025-032-TC",
+                guardian_name="Mr. Suresh Deshmukh",
+                guardian_phone="+91 98222 33445",
+                guardian_email="suresh.deshmukh@example.com",
+                attendance_pct=92.5,
+                academic_average_pct=81.0,
+                status="Active",
+                grade_tier="secondary",
+                age=14,
+            )
+            if not id32_res.scalars().first():
+                student_kwargs["id"] = 32
+            db.add(Student(**student_kwargs))
+
+        # Second Fresh Exit Clearance Test Candidate (Siddharth Nair + Parent Meenakshi Nair)
+        p2_res = await db.execute(select(User).where(User.email == "meenakshi.nair@example.com"))
+        p2_user = p2_res.scalars().first()
+        if not p2_user:
+            p2_user = User(
+                name="Mrs. Meenakshi Nair",
+                username="parent_siddharth",
+                email="meenakshi.nair@example.com",
+                password="Password123",
+                role="parent",
+                phone="+91 98333 44556",
+            )
+            db.add(p2_user)
+            await db.flush()
+
+        st2_u_res = await db.execute(select(User).where(User.email == "siddharth.nair@edu360.internal"))
+        st2_user = st2_u_res.scalars().first()
+        if not st2_user:
+            st2_user = User(
+                name="Siddharth Nair",
+                username="student_siddharth",
+                email="siddharth.nair@edu360.internal",
+                password="Password123",
+                role="student",
+                phone="+91 98333 44557",
+            )
+            db.add(st2_user)
+            await db.flush()
+
+        st2_res = await db.execute(select(Student).where(Student.admission_no == "EDU-2025-041-TC"))
+        if not st2_res.scalars().first():
+            db.add(Student(
+                user_id=st2_user.id,
+                parent_user_id=p2_user.id,
+                name="Siddharth Nair",
+                roll_no="19",
+                class_name="Class 9",
+                section="A",
+                admission_no="EDU-2025-041-TC",
+                guardian_name="Mrs. Meenakshi Nair",
+                guardian_phone="+91 98333 44556",
+                guardian_email="meenakshi.nair@example.com",
+                attendance_pct=94.0,
+                academic_average_pct=85.5,
+                status="Active",
+                grade_tier="secondary",
+                age=15,
+            ))
+
+        await db.commit()
 
 
 if __name__ == "__main__":

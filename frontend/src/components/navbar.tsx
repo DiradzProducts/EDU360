@@ -50,6 +50,26 @@ export function Navbar() {
   }, [showPaletteMenu]);
 
   useEffect(() => {
+    const handleUserMenuOutside = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && !target.closest('#navbar-user-menu-container')) {
+        setShowUserMenu(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowUserMenu(false);
+    };
+    if (showUserMenu) {
+      document.addEventListener('mousedown', handleUserMenuOutside);
+      window.addEventListener('keydown', handleEsc);
+      return () => {
+        document.removeEventListener('mousedown', handleUserMenuOutside);
+        window.removeEventListener('keydown', handleEsc);
+      };
+    }
+  }, [showUserMenu]);
+
+  useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -360,7 +380,7 @@ export function Navbar() {
               </Link>
             </div>
           ) : (
-            <div className="relative">
+            <div id="navbar-user-menu-container" className="relative">
               <button
                 type="button"
                 onClick={() => {

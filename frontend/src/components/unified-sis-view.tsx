@@ -91,9 +91,11 @@ export function UnifiedSISView({ studentId = 1, student, viewerRole, initialTab 
   // Admin certificate upload state
   const [showAddCertModal, setShowAddCertModal] = useState(false);
   const [certTitle, setCertTitle] = useState('Transfer Certificate (TC / SLC)');
+  const [customCertName, setCustomCertName] = useState('');
   const [certRefNo, setCertRefNo] = useState('EDU-TC-2026-0881');
   const [certRemarks, setCertRemarks] = useState('Clearance completed across Academic, Sports, and Accounts desks.');
   const [certFileName, setCertFileName] = useState('');
+  const [certFileObj, setCertFileObj] = useState<File | null>(null);
   const [isDraggingCert, setIsDraggingCert] = useState(false);
 
   // Admin TC Deposit modal state
@@ -414,23 +416,29 @@ export function UnifiedSISView({ studentId = 1, student, viewerRole, initialTab 
   // Handle admin adding certificate
   const handleAddCertificate = async (e: React.FormEvent) => {
     e.preventDefault();
+    const effectiveTitle = (certTitle === '__CUSTOM__' || customCertName.trim())
+      ? (customCertName.trim() || 'Official Document')
+      : certTitle;
     try {
-      const targetFileName = certFileName || `${certTitle.toLowerCase().replace(/[^a-z0-9]/g, '_')}_${(currentStudentName || 'student').toLowerCase().replace(/\s+/g, '_')}.pdf`;
+      let persistedFileUrl = `/documents/${(certFileName || `${effectiveTitle.toLowerCase().replace(/[^a-z0-9]/g, '_')}_${(currentStudentName || 'student').toLowerCase().replace(/\s+/g, '_')}.pdf`)}`;
+      if (certFileObj) {
+        const uploaded = await api.uploadOfficialDocumentFile(certFileObj);
+        persistedFileUrl = uploaded.file_url;
+      }
       await api.uploadOfficialDocument({
         student_id: effectiveStudentId,
-        title: `${certTitle} - ${currentStudentName}`,
-        doc_type: certTitle.includes('Transfer Certificate') ? 'Transfer Certificate' : certTitle.includes('Bonafide') ? 'Bonafide' : 'Legal Certificate',
-        file_url: `/documents/${targetFileName}`
+        title: `${effectiveTitle} - ${currentStudentName}`,
+        doc_type: effectiveTitle.includes('Transfer Certificate') ? 'Transfer Certificate' : effectiveTitle.includes('Bonafide') ? 'Bonafide' : 'Legal Certificate',
+        file_url: persistedFileUrl
       });
-      triggerToast(`Official ${certTitle} issued and sealed by Principal!`);
+      triggerToast(`Official ${effectiveTitle} issued and saved to DB!`);
       setShowAddCertModal(false);
+      setCustomCertName('');
       setCertFileName('');
+      setCertFileObj(null);
       loadVaultDocuments();
-    } catch {
-      triggerToast(`Official ${certTitle} issued.`);
-      setShowAddCertModal(false);
-      setCertFileName('');
-      loadVaultDocuments();
+    } catch (err: any) {
+      triggerToast(err?.message || `Failed to upload ${effectiveTitle}.`);
     }
   };
 
@@ -1426,13 +1434,15 @@ export function UnifiedSISView({ studentId = 1, student, viewerRole, initialTab 
                 </div>
 
                 {/* Parent Action Button */}
-                <button
-                  onClick={() => setShowApplyLeaveModal(true)}
-                  className="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center gap-2 transition-all cursor-pointer shadow-md shadow-indigo-600/20 self-start sm:self-auto shrink-0"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>Apply Parent Leave Request</span>
-                </button>
+                {viewerRole === 'parent' && (
+                  <button
+                    onClick={() => setShowApplyLeaveModal(true)}
+                    className="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center gap-2 transition-all cursor-pointer shadow-md shadow-indigo-600/20 self-start sm:self-auto shrink-0"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Apply Parent Leave Request</span>
+                  </button>
+                )}
               </div>
 
               {/* Responsive Table */}
@@ -1442,10 +1452,11 @@ export function UnifiedSISView({ studentId = 1, student, viewerRole, initialTab 
                     <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 font-semibold uppercase text-[10px] tracking-wider">
                       <th className="py-3 px-3">Subject & Faculty</th>
                       <th className="py-3 px-2 text-center">Sessions Held</th>
-                      <th className="py-3 px-2 text-center">On-Time (≤10m)</th>
-                      <th className="py-3 px-2 text-center">Late Mark (&gt;10m)</th>
+                      <th className="py-3 px-2 text-center">Present (≤10m)</th>
+                      <th className="py-3 px-2 text-center">Late (10-15m)</th>
+                      <th className="py-3 px-2 text-center">Critical (15-20m)</th>
                       <th className="py-3 px-2 text-center">Excused Leave</th>
-                      <th className="py-3 px-2 text-center">Unexcused (Absent)</th>
+                      <th className="py-3 px-2 text-center">Absent (&gt;20m)</th>
                       <th className="py-3 px-2 text-center">Punctuality Score</th>
                       <th className="py-3 px-3 text-right">Detailed Log</th>
                     </tr>
@@ -1493,11 +1504,23 @@ export function UnifiedSISView({ studentId = 1, student, viewerRole, initialTab 
                           )}
                         </td>
 
+                        {/* Critical Too Late (15-20m Allowed) */}
+                        <td className="py-3.5 px-2 text-center">
+                          {(sub.criticalCount ?? 0) > 0 ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-red-500/10 text-red-700 dark:text-red-300 font-bold font-mono text-[11px] border border-red-500/25">
+                              <AlertTriangle className="h-3 w-3" />
+                              <span>{sub.criticalCount} Critical</span>
+                            </span>
+                          ) : (
+                            <span className="text-slate-400 font-mono text-xs">—</span>
+                          )}
+                        </td>
+
                         {/* Excused Leave */}
                         <td className="py-3.5 px-2 text-center">
                           {sub.excused > 0 ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-500/10 text-blue-700 dark:text-blue-300 font-bold font-mono text-[11px] border border-blue-500/25">
-                              <span>🔵 {sub.excused} Days</span>
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-purple-500/10 text-purple-700 dark:text-purple-300 font-bold font-mono text-[11px] border border-purple-500/25">
+                              <span>{sub.excused} Excused</span>
                             </span>
                           ) : (
                             <span className="text-slate-400 font-mono text-xs">—</span>
@@ -1640,7 +1663,7 @@ export function UnifiedSISView({ studentId = 1, student, viewerRole, initialTab 
             )}
 
             {/* 4. APPLY PARENT LEAVE REQUEST MODAL */}
-            {showApplyLeaveModal && (
+            {viewerRole === 'parent' && showApplyLeaveModal && (
               <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
                 <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-2xl space-y-4">
                   <div className="flex items-start justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
@@ -2323,7 +2346,22 @@ export function UnifiedSISView({ studentId = 1, student, viewerRole, initialTab 
                   <option value="Conduct & Character Certificate">Conduct &amp; Character Certificate</option>
                   <option value="No Objection Certificate (NOC)">No Objection Certificate (NOC)</option>
                   <option value="Sports Representation Clearance">Sports Representation Clearance</option>
+                  <option value="__CUSTOM__">Custom Document Name...</option>
                 </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Customized Document Name {certTitle === '__CUSTOM__' ? '(Required)' : '(Optional)'}
+                </label>
+                <input
+                  type="text"
+                  value={customCertName}
+                  onChange={e => setCustomCertName(e.target.value)}
+                  required={certTitle === '__CUSTOM__'}
+                  placeholder="Enter custom document title (e.g. Fee Clearance Certificate)"
+                  className="w-full text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-slate-900 dark:text-white"
+                />
               </div>
 
               <div>
@@ -2350,6 +2388,7 @@ export function UnifiedSISView({ studentId = 1, student, viewerRole, initialTab 
                     setIsDraggingCert(false);
                     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
                       setCertFileName(e.dataTransfer.files[0].name);
+                      setCertFileObj(e.dataTransfer.files[0]);
                     }
                   }}
                   onClick={() => document.getElementById('admin-cert-file-picker')?.click()}
@@ -2376,6 +2415,7 @@ export function UnifiedSISView({ studentId = 1, student, viewerRole, initialTab 
                     onChange={(e) => {
                       if (e.target.files && e.target.files[0]) {
                         setCertFileName(e.target.files[0].name);
+                        setCertFileObj(e.target.files[0]);
                       }
                     }}
                   />
@@ -2385,6 +2425,7 @@ export function UnifiedSISView({ studentId = 1, student, viewerRole, initialTab 
                       onClick={(e) => {
                         e.stopPropagation();
                         setCertFileName('');
+                        setCertFileObj(null);
                       }}
                       className="mt-2 text-[10px] font-bold text-rose-600 hover:underline"
                     >
@@ -2792,7 +2833,14 @@ export function UnifiedSISView({ studentId = 1, student, viewerRole, initialTab 
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => openAndPrintOfficialDocument(previewDoc.title, currentStudentName, currentAdmissionNo)}
+                  onClick={() => {
+                    if (previewDoc.file_url?.startsWith('/uploads/')) {
+                      const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+                      window.open(`${base}${previewDoc.file_url}`, '_blank');
+                      return;
+                    }
+                    openAndPrintOfficialDocument(previewDoc.title, currentStudentName, currentAdmissionNo);
+                  }}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer"
                 >
                   <Printer className="h-3.5 w-3.5" />
@@ -2801,6 +2849,12 @@ export function UnifiedSISView({ studentId = 1, student, viewerRole, initialTab 
                 <button
                   type="button"
                   onClick={() => {
+                    if (previewDoc.file_url?.startsWith('/uploads/')) {
+                      const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+                      window.open(`${base}${previewDoc.file_url}`, '_blank');
+                      triggerToast(`Opened ${previewDoc.title}`);
+                      return;
+                    }
                     downloadOfficialDocumentFile(previewDoc.title, currentStudentName, currentAdmissionNo);
                     triggerToast(`Downloaded ${previewDoc.title}`);
                   }}
@@ -2819,8 +2873,28 @@ export function UnifiedSISView({ studentId = 1, student, viewerRole, initialTab 
               </div>
             </div>
 
-            {/* Viewer Certificate Sheet */}
+            {/* Viewer Certificate Sheet / Uploaded Document Only */}
             <div className="p-6 sm:p-8 overflow-y-auto bg-slate-100/70 dark:bg-slate-950/60 flex-1">
+              {previewDoc.file_url?.startsWith('/uploads/') ? (() => {
+                const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+                const fullFileUrl = `${base}${previewDoc.file_url}`;
+                const isPdf = previewDoc.file_url.toLowerCase().split('?')[0].endsWith('.pdf');
+                return isPdf ? (
+                  <iframe
+                    src={fullFileUrl}
+                    title={previewDoc.title}
+                    className="w-full h-[68vh] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white shadow-md"
+                  />
+                ) : (
+                  <div className="max-w-3xl mx-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white shadow-md overflow-hidden">
+                    <img
+                      src={fullFileUrl}
+                      alt={previewDoc.title}
+                      className="w-full h-auto block"
+                    />
+                  </div>
+                );
+              })() : (
               <div className="max-w-2xl mx-auto rounded-2xl border-4 border-double border-blue-800/40 dark:border-blue-700/50 bg-white dark:bg-slate-900 p-8 shadow-md relative overflow-hidden">
                 <div className="text-center border-b-2 border-slate-200 dark:border-slate-800 pb-5 mb-6">
                   <div className="text-lg sm:text-xl font-black text-blue-900 dark:text-blue-300 tracking-wider">
@@ -2875,6 +2949,7 @@ export function UnifiedSISView({ studentId = 1, student, viewerRole, initialTab 
                   </div>
                 </div>
               </div>
+              )}
             </div>
           </div>
         </div>

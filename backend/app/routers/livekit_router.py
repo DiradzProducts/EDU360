@@ -4,6 +4,7 @@ import base64
 import json
 import time
 import uuid
+import datetime
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -12,6 +13,9 @@ from sqlalchemy import select
 
 from app.core.config import get_livekit_config
 from app.core.database import get_db
+from app.models.models import LiveClass, AttendanceRecord, Student
+from app.services.ai_analytics import evaluate_attendance_rule
+from app.routers.notifications import create_system_notification
 
 router = APIRouter(prefix="/api/livekit", tags=["livekit"])
 
@@ -136,8 +140,11 @@ class StartLiveRoomRequest(BaseModel):
     room_name: str
     teacher_name: str
     subject: Optional[str] = "Mathematics"
+    subject_code: Optional[str] = None
     class_name: Optional[str] = "Class 8-B"
     topic: Optional[str] = "Quadratic Equations: Factorization Method"
+    class_id: int = 1
+    period_no: int = 1
 
 class EndLiveRoomRequest(BaseModel):
     room_name: str
@@ -147,6 +154,37 @@ class JoinLiveRoomRequest(BaseModel):
     student_id: int
     student_name: str
     role: Optional[str] = "STUDENT"
+    class_id: int = 1
+    subject_code: Optional[str] = None
+    period_no: Optional[int] = None
+
+
+def _resolve_subject_code(subject_name: str = "", room_name: str = "") -> str:
+    txt = f"{subject_name} {room_name}".lower()
+    if "phys" in txt:
+        return "PHYS-802"
+    if "chem" in txt:
+        return "CHEM-803"
+    if "eng" in txt:
+        return "ENG-804"
+    if "comp" in txt or "cs-" in txt or "cs " in txt:
+        return "CS-805"
+    return "MATH-801"
+
+
+def _resolve_class_id_for_room(room_name: str = "", explicit_id: Optional[int] = None) -> int:
+    if explicit_id and explicit_id != 1:
+        return explicit_id
+    r = (room_name or "").lower()
+    if "phys" in r:
+        return 102
+    if "chem" in r:
+        return 103
+    if "eng" in r:
+        return 104
+    if "comp" in r or "cs" in r:
+        return 105
+    return explicit_id or 1
 
 # In-memory store for active live rooms with role coordination
 ACTIVE_LIVE_ROOMS: dict = {
@@ -166,15 +204,18 @@ ACTIVE_LIVE_ROOMS: dict = {
 }
 
 @router.get("/rooms/{room_name}/status")
-async def get_live_room_status(room_name: str):
+async def get_live_room_status(room_name: str, db: AsyncSession = Depends(get_db)):
     room = ACTIVE_LIVE_ROOMS.get(room_name)
     if not room:
         room = {
             "room_name": room_name,
             "subject": "Mathematics",
+            "subject_code": _resolve_subject_code("", room_name),
             "class_name": "Class 8-B",
             "topic": "Active Lecture Session",
             "period": "Current Period",
+            "period_no": 1,
+            "class_id": _resolve_class_id_for_room(room_name),
             "teacher_name": "Faculty Instructor",
             "is_live": False,
             "started_at": None,
@@ -184,6 +225,16 @@ async def get_live_room_status(room_name: str):
         }
         room["started_epoch"] = None
         ACTIVE_LIVE_ROOMS[room_name] = room
+
+    # Hydrate live status & T0 clock from DB if server restarted
+    if not room.get("is_live") or not room.get("started_epoch"):
+        cls_res = await db.execute(select(LiveClass).where(LiveClass.id == room.get("class_id", 1)))
+        cls_row = cls_res.scalars().first()
+        if cls_row and cls_row.status == "live" and cls_row.started_at:
+            started_utc = cls_row.started_at if cls_row.started_at.tzinfo else cls_row.started_at.replace(tzinfo=datetime.timezone.utc)
+            room["is_live"] = True
+            room["started_epoch"] = started_utc.timestamp()
+            room["started_at"] = started_utc.strftime("%I:%M %p")
     
     started_epoch = room.get("started_epoch")
     elapsed_minutes = max(0.0, round((time.time() - started_epoch) / 60.0, 1)) if (room.get("is_live") and started_epoch) else 0.0
@@ -206,21 +257,32 @@ async def get_live_room_status(room_name: str):
     }
 
 @router.post("/rooms/start")
-async def start_live_room(req: StartLiveRoomRequest):
+async def start_live_room(req: StartLiveRoomRequest, db: AsyncSession = Depends(get_db)):
     now_str = time.strftime("%I:%M %p")
     now_epoch = time.time()
+    sub_code = req.subject_code or _resolve_subject_code(req.subject or "", req.room_name)
     room = ACTIVE_LIVE_ROOMS.get(req.room_name, {})
     room.update({
         "room_name": req.room_name,
         "subject": req.subject or room.get("subject", "Mathematics"),
+        "subject_code": sub_code,
         "class_name": req.class_name or room.get("class_name", "Class 8-B"),
         "topic": req.topic or room.get("topic", "Quadratic Equations"),
         "teacher_name": req.teacher_name,
+        "class_id": _resolve_class_id_for_room(req.room_name, req.class_id),
+        "period_no": req.period_no,
         "is_live": True,
         "started_at": now_str,
         "started_epoch": now_epoch,
         "ended_at": None
     })
+    target_cls_id = room["class_id"]
+    cls_res = await db.execute(select(LiveClass).where(LiveClass.id == target_cls_id))
+    cls_row = cls_res.scalars().first()
+    if cls_row:
+        cls_row.status = "live"
+        cls_row.started_at = datetime.datetime.utcnow()
+        await db.commit()
     waiting = room.get("waiting_students", [])
     active = room.get("active_students", [])
     for ws in waiting:
@@ -237,13 +299,21 @@ async def start_live_room(req: StartLiveRoomRequest):
     }
 
 @router.post("/rooms/end")
-async def end_live_room(req: EndLiveRoomRequest):
+async def end_live_room(req: EndLiveRoomRequest, db: AsyncSession = Depends(get_db)):
     room = ACTIVE_LIVE_ROOMS.get(req.room_name)
     if room:
         room["is_live"] = False
+        room["started_epoch"] = None
         room["ended_at"] = time.strftime("%I:%M %p")
         room["active_students"] = []
         room["waiting_students"] = []
+    target_cls_id = _resolve_class_id_for_room(req.room_name, room.get("class_id") if room else None)
+    cls_res = await db.execute(select(LiveClass).where(LiveClass.id == target_cls_id))
+    cls_row = cls_res.scalars().first()
+    if cls_row:
+        cls_row.status = "completed"
+        cls_row.started_at = None
+        await db.commit()
     return {
         "success": True,
         "message": "Live class session concluded by teacher.",
@@ -251,22 +321,36 @@ async def end_live_room(req: EndLiveRoomRequest):
     }
 
 @router.post("/rooms/join")
-async def join_live_room(req: JoinLiveRoomRequest):
+async def join_live_room(req: JoinLiveRoomRequest, db: AsyncSession = Depends(get_db)):
     room = ACTIVE_LIVE_ROOMS.get(req.room_name)
     if not room:
         room = {
             "room_name": req.room_name,
             "subject": "Mathematics",
+            "subject_code": req.subject_code or _resolve_subject_code("", req.room_name),
             "class_name": "Class 8-B",
             "topic": "Active Lecture Session",
+            "period_no": req.period_no or 1,
+            "class_id": req.class_id,
             "teacher_name": "Mrs. Ananya Verma",
             "is_live": False,
             "started_at": None,
+            "started_epoch": None,
             "ended_at": None,
             "active_students": [],
             "waiting_students": []
         }
         ACTIVE_LIVE_ROOMS[req.room_name] = room
+
+    target_class_id = _resolve_class_id_for_room(req.room_name, req.class_id if req.class_id != 1 else room.get("class_id"))
+    if not room.get("is_live") or not room.get("started_epoch"):
+        cls_res = await db.execute(select(LiveClass).where(LiveClass.id == target_class_id))
+        cls_row = cls_res.scalars().first()
+        if cls_row and cls_row.status == "live" and cls_row.started_at:
+            started_utc = cls_row.started_at if cls_row.started_at.tzinfo else cls_row.started_at.replace(tzinfo=datetime.timezone.utc)
+            room["is_live"] = True
+            room["started_epoch"] = started_utc.timestamp()
+            room["started_at"] = started_utc.strftime("%I:%M %p")
 
     st_entry = {
         "student_id": req.student_id,
@@ -277,9 +361,90 @@ async def join_live_room(req: JoinLiveRoomRequest):
     if room["is_live"]:
         started_epoch = room.get("started_epoch") or time.time()
         elapsed_minutes = max(0.0, round((time.time() - started_epoch) / 60.0, 1))
-
-        # Check 20-Minute Session Lockout Policy for Students
         is_student = (req.role or "STUDENT").upper() == "STUDENT"
+
+        attendance_status, rationale = evaluate_attendance_rule(elapsed_minutes)
+        if not is_student:
+            attendance_status = "Present"
+
+        if is_student and req.student_id:
+            from app.routers.teacher import _sync_live_record_to_sis
+            st_res = await db.execute(select(Student).where(Student.id == req.student_id))
+            st_obj = st_res.scalars().first()
+            rec_res = await db.execute(
+                select(AttendanceRecord)
+                .where(AttendanceRecord.class_id == target_class_id, AttendanceRecord.student_id == req.student_id)
+                .order_by(AttendanceRecord.id.desc())
+            )
+            record = rec_res.scalars().first()
+            if not record:
+                record = AttendanceRecord(
+                    class_id=target_class_id,
+                    student_id=req.student_id,
+                    student_name=st_obj.name if st_obj else req.student_name,
+                    date=datetime.date.today().isoformat(),
+                )
+                db.add(record)
+
+            if (record.status or "") not in ("Leave", "Excused Leave", "Excused"):
+                record.minutes_late = elapsed_minutes
+                record.status = attendance_status
+                record.join_timestamp = f"+{elapsed_minutes:.1f}m ({datetime.datetime.utcnow().strftime('%H:%M:%S')})"
+                record.teacher_override = False
+                await db.flush()
+
+                sub_code = req.subject_code or room.get("subject_code") or _resolve_subject_code(room.get("subject", ""), req.room_name)
+                p_no = req.period_no or room.get("period_no") or 1
+                cls_name = st_obj.class_name if st_obj else "Class 8"
+                sec_name = st_obj.section if st_obj else "B"
+
+                if attendance_status != "Pending Gatekeeper":
+                    await _sync_live_record_to_sis(
+                        db,
+                        record,
+                        subject_code=sub_code,
+                        class_name=cls_name,
+                        section=sec_name,
+                        period_no=p_no,
+                    )
+
+                if attendance_status in ("Late", "Pending Gatekeeper"):
+                    try:
+                        await create_system_notification(
+                            db=db,
+                            recipient_user_id=2,
+                            recipient_role="teacher",
+                            sender_name="LiveKit Attendance Engine",
+                            sender_role="system",
+                            title=f"Live Class {attendance_status}: {record.student_name}",
+                            message=f"{record.student_name} joined +{elapsed_minutes:.1f}m into {sub_code} ({rationale}).",
+                            notification_type="LATE_JOIN_APPROVAL",
+                            priority="URGENT" if attendance_status == "Pending Gatekeeper" else "NORMAL",
+                            action_url="/teacher?tab=live_class",
+                            metadata_dict={"student_id": req.student_id, "minutes_late": elapsed_minutes, "status": attendance_status},
+                        )
+                    except Exception:
+                        pass
+                elif attendance_status == "Absent":
+                    try:
+                        await create_system_notification(
+                            db=db,
+                            recipient_user_id=st_obj.parent_user_id if st_obj and st_obj.parent_user_id else None,
+                            recipient_role="parent",
+                            sender_name="LiveKit Attendance Engine",
+                            sender_role="system",
+                            title=f"Student Absence Notice: {sub_code}",
+                            message=f"{record.student_name} exceeded the 20-minute entry cutoff (+{elapsed_minutes:.1f}m) and was marked ABSENT.",
+                            notification_type="STUDENT_ABSENT",
+                            priority="CRITICAL",
+                            action_url="/parent?tab=leave",
+                            metadata_dict={"student_id": req.student_id, "minutes_late": elapsed_minutes, "status": "Absent"},
+                        )
+                    except Exception:
+                        pass
+
+                await db.commit()
+
         if elapsed_minutes > 20.0 and is_student:
             st_entry["minutes_elapsed"] = elapsed_minutes
             st_entry["attendance_status"] = "Absent"
@@ -287,25 +452,20 @@ async def join_live_room(req: JoinLiveRoomRequest):
             st_entry["locked_out"] = True
             return {
                 "admitted": False,
+                "pending_gatekeeper": False,
                 "locked": True,
                 "is_live": True,
                 "minutes_elapsed": elapsed_minutes,
                 "attendance_status": "Absent",
                 "is_late": True,
                 "rationale": f"Session Locked: Joined at +{elapsed_minutes:.1f}m (>20m threshold). Entry closed; marked Absent.",
-                "lock_reason": "The class has been in progress for over 20 minutes. To protect classroom continuity, live entry is locked. You are marked Absent for the live session, but the full lecture recording and notes will be accessible immediately upon conclusion.",
+                "lock_reason": "The class has been in progress for over 20 minutes. To protect classroom continuity, live entry is locked. You are marked Absent for the live session, and your parent has been notified.",
                 "rule_triggered": "20-Minute Session Lockout Policy",
-                "message": f"Class locked (>20m elapsed). Auto-marked Absent. Recording will be available in your portal.",
+                "message": "Class locked (>20m elapsed). Auto-marked Absent in SIS.",
                 "room": room
             }
 
-        is_late = elapsed_minutes > 10.0
-        attendance_status = "Late" if is_late else "Present"
-        rationale = (
-            f"Joined +{elapsed_minutes:.1f}m late (>10m stipulation threshold exceeded). Flagged for Teacher review."
-            if is_late
-            else f"Joined on-time at +{elapsed_minutes:.1f}m (within 10-minute auto-attendance window)."
-        )
+        is_late = attendance_status in ("Late", "Pending Gatekeeper", "Critical")
 
         st_entry["minutes_elapsed"] = elapsed_minutes
         st_entry["attendance_status"] = attendance_status
@@ -315,15 +475,16 @@ async def join_live_room(req: JoinLiveRoomRequest):
             room["active_students"].append(st_entry)
         room["waiting_students"] = [w for w in room["waiting_students"] if w["student_id"] != req.student_id]
         return {
-            "admitted": True,
+            "admitted": attendance_status != "Pending Gatekeeper",
+            "pending_gatekeeper": attendance_status == "Pending Gatekeeper",
             "locked": False,
             "is_live": True,
             "minutes_elapsed": elapsed_minutes,
             "attendance_status": attendance_status,
             "is_late": is_late,
             "rationale": rationale,
-            "rule_triggered": "10-Minute Auto-Attendance Stipulation",
-            "message": f"Admitted to live class with {room['teacher_name']}. Auto-attendance: {attendance_status}.",
+            "rule_triggered": "4-Tier Live Attendance Rule",
+            "message": f"Live class status with {room['teacher_name']}: {attendance_status}.",
             "room": room
         }
     else:

@@ -1,6 +1,6 @@
 import {
 
-  User, Student, OfficialDocument, DocumentUploadItem, TriageAlert, AdminTask, AdmissionEnquiry,
+  User, Student, OfficialDocument, DocumentUploadItem, TriageAlert, AdminTask, AdmissionEnquiry, AdmissionFollowup,
 
   EventItem, EventAssignment, VendorEquipment, ExitClearance,
 
@@ -4430,7 +4430,7 @@ function _getAuthHeaders(extraHeaders?: HeadersInit): Record<string, string> {
 // Generic fetch with fallback (network/offline fallback only — never masks 4xx/5xx server errors)
 async function fetchWithFallback<T>(url: string, options?: RequestInit, fallback?: T): Promise<T> {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 2000);
+  const timeoutId = setTimeout(() => controller.abort(), 8000);
 
   try {
     const res = await fetch(`${API_BASE}${url}`, {
@@ -5776,7 +5776,7 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
       stage: 'new',
 
-      lead_temperature: payload.lead_temperature || 'warm',
+      lead_temperature: payload.lead_temperature || 'cold',
 
       source: payload.source || 'Website Form',
 
@@ -5856,52 +5856,46 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
   },
 
+  getAdmissionFollowups: async (enquiryId?: number, status?: string): Promise<AdmissionFollowup[]> => {
+    const params = new URLSearchParams();
+    if (enquiryId !== undefined) params.set('enquiry_id', String(enquiryId));
+    if (status) params.set('status', status);
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return fetchWithFallback<AdmissionFollowup[]>(`/api/admin/crm/followups${qs}`, undefined, []);
+  },
+
+  createAdmissionFollowup: async (
+    enquiryId: number,
+    payload: { scheduled_date: string; scheduled_time: string; reminder_note?: string }
+  ): Promise<AdmissionFollowup> => {
+    return fetchWithFallback<AdmissionFollowup>(`/api/admin/crm/enquiries/${enquiryId}/followups`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  completeAdmissionFollowup: async (
+    followupId: number,
+    payload: { outcome_status: 'Active' | 'Passive'; call_notes: string }
+  ): Promise<AdmissionFollowup> => {
+    return fetchWithFallback<AdmissionFollowup>(`/api/admin/crm/followups/${followupId}/complete`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   dropEnquiry: async (id: number, reason: string, note?: string) => {
-
     try {
-
       return await fetchWithFallback<AdmissionEnquiry>('/api/admin/crm/enquiries/' + id + '/drop', {
-
         method: 'PATCH',
-
         body: JSON.stringify({ drop_reason: reason, notes: note, stage: 'dropped' })
-
       });
-
     } catch {
-
-      const dateStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
-
-      const noteDetails = note ? ' (' + note + ')' : '';
-
-      const dropEntry = '• [' + dateStr + ' | Lead Dropped] Reason: ' + reason + noteDetails;
-
-      fallbackEnquiries = fallbackEnquiries.map(e => {
-
-        if (e.id === id) {
-
-          return {
-
-            ...e,
-
-            stage: 'dropped',
-
-            drop_reason: reason,
-
-            notes: e.notes ? e.notes + '\n' + dropEntry : dropEntry
-
-          };
-
-        }
-
-        return e;
-
-      });
-
+      fallbackEnquiries = fallbackEnquiries.map(e =>
+        e.id === id ? { ...e, stage: 'dropped', drop_reason: reason, notes: note || e.notes } : e
+      );
       return fallbackEnquiries.find(e => e.id === id);
-
     }
-
   },
 
   logCallOutcome: async (id: number, payload: {
@@ -5913,6 +5907,8 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
     next_followup_date?: string;
 
     stage?: 'new' | 'followup' | 'visit' | 'converted' | 'dropped';
+
+    lead_temperature?: 'hot' | 'warm' | 'cold';
 
     drop_reason?: string;
 
@@ -6569,6 +6565,10 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
     return fetchWithFallback<Student[]>('/api/admin/students', undefined, fallbackStudents);
   },
 
+  getStudentsStrict: async () => {
+    return fetchWithFallback<Student[]>('/api/admin/students');
+  },
+
   getStudentById: async (studentId: number) => {
     try {
       return await fetchWithFallback<Student>(`/api/student/profile/${studentId}`);
@@ -7078,7 +7078,7 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
     }
   },
 
-  initiateExitClearance: async (studentId: number) => {
+  initiateExitClearance: async (studentId: number, studentName?: string) => {
 
     try {
 
@@ -7093,6 +7093,8 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
           body: JSON.stringify({
 
             student_id: studentId,
+
+            ...(studentName ? { student_name: studentName } : {}),
 
             fee_cleared: true,
 
@@ -7146,6 +7148,13 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
     }
 
+  },
+
+  resetExitClearance: async (clearanceId: number) => {
+    return await fetchWithFallback<{ success: boolean; message: string }>(
+      `/api/admin/exit-clearances/${clearanceId}`,
+      { method: 'DELETE' }
+    );
   },
 
   verifyPhysicalSign: async (id: number, physicalScanUrl?: string) => {
@@ -7894,7 +7903,12 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
   },
 
-  simulateJoin: async (classId: number, studentId: number, minutesElapsed: number) => {
+  simulateJoin: async (
+    classId: number,
+    studentId: number,
+    minutesElapsed: number,
+    meta?: { subject_code?: string; class_name?: string; section?: string; period_no?: number }
+  ) => {
 
     try {
 
@@ -7902,7 +7916,7 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
         method: 'POST',
 
-        body: JSON.stringify({ student_id: studentId, minutes_elapsed: minutesElapsed })
+        body: JSON.stringify({ student_id: studentId, minutes_elapsed: minutesElapsed, ...(meta || {}) })
 
       });
 
@@ -7928,7 +7942,12 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
   },
 
-  overrideAttendance: async (classId: number, recordId: number, status: string) => {
+  overrideAttendance: async (
+    classId: number,
+    recordId: number,
+    status: string,
+    meta?: { subject_code?: string; class_name?: string; section?: string; period_no?: number }
+  ) => {
 
     try {
 
@@ -7936,7 +7955,7 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
         method: 'POST',
 
-        body: JSON.stringify({ status })
+        body: JSON.stringify({ status, ...(meta || {}) })
 
       });
 
@@ -7950,10 +7969,99 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
   },
 
+  autoLockLiveClassAttendance: async (
+    classId: number,
+    payload?: { subject_code?: string; class_name?: string; section?: string; period_no?: number; session_date?: string; time_slot?: string }
+  ) => {
+    return await fetchWithFallback<{ success: boolean; session_id: number; synced_count: number; locked_absent_count: number; message: string }>(
+      `/api/teacher/live-classes/${classId}/auto-lock`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload || {})
+      }
+    );
+  },
+
   getSubmission: async (submissionId: number = 1) => {
 
     return fetchWithFallback<HomeworkSubmission>(`/api/teacher/submissions/${submissionId}`, undefined, fallbackHomeworkSub);
 
+  },
+
+  uploadHomeworkFile: async (file: File): Promise<{ file_url: string; file_name: string }> => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const token = typeof window !== 'undefined' ? (localStorage.getItem('edu360_token') || localStorage.getItem('access_token')) : null;
+    const res = await fetch(`${API_BASE}/api/student/homework/upload`, {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      body: formData,
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.detail || `File upload failed (${res.status})`);
+    }
+    return await res.json();
+  },
+
+  getHomeworkFilePages: async (fileUrl: string): Promise<{ exists: boolean; is_pdf: boolean; page_count: number; pages: string[] }> => {
+    try {
+      const data = await fetchWithFallback<{ exists: boolean; is_pdf: boolean; page_count: number; pages: string[] }>(
+        `/api/teacher/homework-file-pages?file_url=${encodeURIComponent(fileUrl)}`
+      );
+      if (data && Array.isArray(data.pages)) {
+        return {
+          ...data,
+          pages: data.pages.map(p => (p.startsWith('http') || p.startsWith('data:') ? p : `${API_BASE}${p}`)),
+        };
+      }
+      return { exists: false, is_pdf: false, page_count: 0, pages: [] };
+    } catch {
+      return { exists: false, is_pdf: false, page_count: 0, pages: [] };
+    }
+  },
+
+  uploadOfficialDocumentFile: async (file: File): Promise<{ file_url: string; file_name: string }> => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const token = typeof window !== 'undefined' ? (localStorage.getItem('edu360_token') || localStorage.getItem('access_token')) : null;
+    const res = await fetch(`${API_BASE}/api/admin/documents/upload`, {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      body: formData,
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.detail || `Document upload failed (${res.status})`);
+    }
+    return await res.json();
+  },
+
+  getOfficialDocumentPages: async (fileUrl: string): Promise<{ exists: boolean; is_pdf: boolean; page_count: number; pages: string[] }> => {
+    try {
+      const data = await fetchWithFallback<{ exists: boolean; is_pdf: boolean; page_count: number; pages: string[] }>(
+        `/api/admin/documents/file-pages?file_url=${encodeURIComponent(fileUrl)}`
+      );
+      if (data && Array.isArray(data.pages)) {
+        return {
+          ...data,
+          pages: data.pages.map(p => (p.startsWith('http') || p.startsWith('data:') ? p : `${API_BASE}${p}`)),
+        };
+      }
+      return { exists: false, is_pdf: false, page_count: 0, pages: [] };
+    } catch {
+      return { exists: false, is_pdf: false, page_count: 0, pages: [] };
+    }
+  },
+
+  getTeacherHomeworkSubmissions: async (): Promise<any[]> => {
+    try {
+      const res = await fetchWithFallback<any[]>('/api/teacher/homework-submissions');
+      return Array.isArray(res) ? res : [];
+    } catch {
+      return [];
+    }
   },
 
   saveGradedCanvas: async (submissionId: number, marks: number, remarks: string, annotationsJson: string) => {
@@ -8270,7 +8378,10 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
   applyTeacherPermission: async (data: { 
 
-    type: string; 
+    type: string;
+    leave_category?: string;
+    to_date?: string;
+    total_days?: number;
 
     reason: string; 
 
@@ -11536,7 +11647,7 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
     try {
 
-      return await fetchWithFallback<{ success: boolean; message: string; event: PTMEventResponse; tasks_broadcast: number }>('/api/admin/ptm/events', {
+      return await fetchWithFallback<{ success: boolean; message: string; event: PTMEventResponse; tasks_broadcast: number }>('/api/academic/ptm/events', {
 
         method: 'POST',
 
@@ -12294,9 +12405,11 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
 
 
-  adminNotifyRemedialTeacher: async (data: { student_id: number; note?: string }) => {
+  adminNotifyRemedialTeacher: async (data: { student_id: number; message?: string; note?: string; teacher_name?: string }) => {
 
     try {
+
+      const text = (data.message ?? data.note ?? '').trim();
 
       return await fetchWithFallback<{ success: boolean; message: string; notification: any }>('/api/remedial/admin-notify-teacher', {
 
@@ -12304,7 +12417,10 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
         headers: { 'Content-Type': 'application/json' },
 
-        body: JSON.stringify(data)
+        body: JSON.stringify({
+          ...data,
+          ...(text ? { message: text, note: text } : {})
+        })
 
       });
 
@@ -14360,7 +14476,16 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
 
 
-  startLiveRoom: async (roomName: string, teacherName: string, subject = 'Mathematics', className = 'Class 8-B', topic = 'Quadratic Equations'): Promise<any> => {
+  startLiveRoom: async (
+    roomName: string,
+    teacherName: string,
+    subject = 'Mathematics',
+    className = 'Class 8-B',
+    topic = 'Quadratic Equations',
+    subjectCode?: string,
+    periodNo?: number,
+    classId?: number
+  ): Promise<any> => {
 
     try {
 
@@ -14370,7 +14495,16 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
         headers: { 'Content-Type': 'application/json' },
 
-        body: JSON.stringify({ room_name: roomName, teacher_name: teacherName, subject, class_name: className, topic })
+        body: JSON.stringify({
+          room_name: roomName,
+          teacher_name: teacherName,
+          subject,
+          class_name: className,
+          topic,
+          ...(subjectCode ? { subject_code: subjectCode } : {}),
+          ...(periodNo ? { period_no: periodNo } : {}),
+          ...(classId ? { class_id: classId } : {})
+        })
 
       });
 
@@ -14408,7 +14542,15 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
 
 
-  joinLiveRoom: async (roomName: string, studentId: number, studentName: string, role = 'STUDENT'): Promise<any> => {
+  joinLiveRoom: async (
+    roomName: string,
+    studentId: number,
+    studentName: string,
+    role = 'STUDENT',
+    classId?: number,
+    subjectCode?: string,
+    periodNo?: number
+  ): Promise<any> => {
 
     try {
 
@@ -14418,7 +14560,15 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
         headers: { 'Content-Type': 'application/json' },
 
-        body: JSON.stringify({ room_name: roomName, student_id: studentId, student_name: studentName, role })
+        body: JSON.stringify({
+          room_name: roomName,
+          student_id: studentId,
+          student_name: studentName,
+          role,
+          ...(classId ? { class_id: classId } : {}),
+          ...(subjectCode ? { subject_code: subjectCode } : {}),
+          ...(periodNo ? { period_no: periodNo } : {})
+        })
 
       });
 
@@ -15221,6 +15371,23 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
     });
 
     return fallbackPayrollBatches.find(b => b.id === batchId)!;
+  },
+
+  updatePayrollSlip: async (
+    slipId: number,
+    payload: {
+      loss_of_pay_days?: number;
+      loss_of_pay_deduction?: number;
+      income_tax_tds?: number;
+      special_allowance?: number;
+      disbursement_status?: 'Pending' | 'On Hold';
+    }
+  ): Promise<StaffPayslipItem> => {
+    return fetchWithFallback<StaffPayslipItem>(`/api/finance/payroll/slips/${slipId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
   },
 
   resubmitPayrollBatch: async (batchId: number, payload: { resubmitted_by: string; notes?: string }): Promise<PayrollBatchItem> => {
@@ -16218,15 +16385,11 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
   },
 
   markPeriodAttendance: async (payload: any) => {
-    try {
-      return await fetchWithFallback<any>('/api/teacher/attendance/mark-period', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-    } catch {
-      return { success: true, message: `Period ${payload.period_no} attendance recorded locally.` };
-    }
+    return await fetchWithFallback<any>('/api/teacher/attendance/mark-period', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
   },
 
 };

@@ -1,7 +1,7 @@
 # PRODUCT REQUIREMENTS DOCUMENT (PRD)
 ## EDU360 — K–12 Institutional Management, Live Education & Unified SIS Ecosystem
 
-**Document Version:** 3.0 (Production Architecture Baseline — Hardened & Synchronized)  
+**Document Version:** 3.5 (Production Hardened — Live Gatekeeper, Four-Eye Revision & Dynamic Exit Architecture)  
 **Target Segment:** K–12 Education (Nursery to Class 12)  
 **Platforms:** Web Application (Admin, Coordinators, Teachers, Secondary Students) & Mobile Application (Parents, Companion PWA for Students/Teachers)  
 **Target Audience:** Executive Leadership, System Architects, Full-Stack Engineers, UI/UX Designers, QA Engineers  
@@ -16,11 +16,11 @@
 
 EDU360 functions as a **Unified Action & Intelligence System** connecting **Administration, 4 Specialized Coordinators, Teachers, Parents, and Students** around five foundational product principles:
 
-1. **Actionable Management Intelligence:** Instead of forcing school leaders to sift through static reports, EDU360 highlights *what needs attention today, why it matters, and who needs to take action* via a real-time **Red / Orange / Green Priority Triage Engine**. Deprecated, non-operational domains (transport and physical inventory) are purged from active triage pipelines.
-2. **Outcome-Oriented Parent Involvement & Tri-Directional Communications:** Instead of spamming parents with 15 disconnected notifications a day, EDU360 provides an **anti-spam moving-slider dashboard** on mobile for routine updates, coupled with a shared **Student Focus Table** for targeted weak-subject improvement, multi-student family profile switching, and high-signal alerts (morning absence warnings and homework oversight).
-3. **Zero Extra Burden for Teachers:** Routine administrative toil is automated—online class attendance is captured via a **10-minute WebRTC telemetry rule**, period-wise subject attendance is auto-excused upon approved leave, curriculum delivery is checked off directly into PostgreSQL, homework assignment triggers automated dual student/parent fan-out, and submissions are evaluated inside a browser-based **SpeedGrader canvas** without downloading or re-uploading files.
-4. **Deterministic Time-Alignment & Governance-First Security:** The entire platform operates against a centralized **ClockProvider** simulation engine, synchronizing timetables, period bells, and exam lifecycles across all 8 portals. Cryptographic HMAC-SHA256 tokens, targeted user-level notifications, and pessimistic row locks (`SELECT ... FOR UPDATE`) ensure zero double-bookings, zero payment race conditions, and complete auditability.
-5. **Zero-Disruption Atomic SIS Onboarding:** New candidate conversions from Admissions CRM execute as a single-pass transactional inception that calculates sequential roll numbers, seeds standardized annual fee milestones, links parental user accounts, and propagates instantly to teacher and exam rosters without manual setup.
+1. **Actionable Management Intelligence:** Instead of forcing school leaders to sift through static reports or mock metrics, EDU360 highlights *what needs attention today, why it matters, and who needs to take action* via a real-time **Red / Orange / Green Priority Triage Engine** and a **100% Database-Aggregated Executive Pulse** (live collections, real fee aging tiers, pending waiver counts, live payroll status, and pending exit clearances directly from PostgreSQL). Deprecated, non-operational domains (transport and physical inventory) are purged from active triage pipelines.
+2. **Outcome-Oriented Parent Involvement & Tri-Directional Communications:** Instead of spamming parents with 15 disconnected notifications a day, EDU360 provides an **anti-spam moving-slider dashboard** on mobile for routine updates, coupled with a shared **Student Focus Table** for targeted weak-subject improvement, multi-student family profile switching, and high-signal alerts (morning absence warnings, homework oversight, and late join gatekeeper alerts).
+3. **Zero Extra Burden for Teachers & Real $T_0$ Telemetry:** Routine administrative toil is automated—online class attendance is governed by a **4-Tier WebRTC Gatekeeper & Auto-Lock Engine** calculated against true PostgreSQL class start timestamps ($T_0$), completely replacing synthetic sliders and simulators. Joins $\le 10\text{m}$ auto-verify as `Present`, $10\text{--}15\text{m}$ mark `Late`, $15\text{--}20\text{m}$ hold in a `Pending Gatekeeper` lobby for 1-click teacher admission, and $>20\text{m}$ automatically lock out students as `Absent` with parent notification fan-out. In addition, period-wise subject attendance is auto-excused upon approved leave, curriculum delivery is checked off directly into PostgreSQL, homework assignment triggers dual notification fan-out, and submissions are evaluated inside a browser-based multi-page **SpeedGrader canvas**.
+4. **Deterministic Time-Alignment & Governance-First Security:** The entire platform operates against a centralized **ClockProvider** simulation engine, synchronizing timetables, period bells, and exam lifecycles across all 8 portals. Cryptographic HMAC-SHA256 tokens, targeted user-level notifications, four-eye payroll revision loops with granular payslip adjustments (`PATCH /api/finance/payroll/slips/{id}`), and pessimistic row locks (`SELECT ... FOR UPDATE`) ensure zero double-bookings, zero payment race conditions, and complete auditability.
+5. **Zero-Disruption Atomic SIS Onboarding & Reversible Exit Lifecycle:** New candidate conversions from Admissions CRM execute as a single-pass transactional inception that calculates sequential roll numbers, seeds standardized annual fee milestones, links parental user accounts, and propagates instantly to teacher and exam rosters. For student exits, the system enforces authentic fee verification against `FeeDefaulter`, generates dynamic SHA-256 document certificates (`#TC-{id.padStart(4, '0')}-REG`), and provides an **Administrative Rollback Engine** (`DELETE /api/admin/exit-clearances/{id}`) that cleanly restores student status back to `Active`.
 
 ---
 
@@ -67,13 +67,18 @@ EDU360 follows a **Role-Optimized Platform Strategy** tailored to ergonomic work
 | **Bank Reconcile Ledger Auto-Settlement**| Full (Audit) | None | None | **Reconcile Ledger**| None | None | View Receipt| **Scan & Pay** |
 | **Staff Payroll & LOP Deductions** | **Authorize (Checker)**| Workload Sync| None | **Draft Batch (Maker)**| None | View Payslip | None | None |
 | **Live Online Class Hosting (WebRTC)** | Full (Audit) | Monitor Class | None | None | None | **Full (Host)** | Join / Replay | None |
-| **Auto-Attendance (10-Min Rule)** | Full (Audit) | View Register | None | None | None | **Live Roster** | Status Stamp | View Child |
+| **Live WebRTC 4-Tier Gatekeeper & Auto-Lock** | Full (Audit) | None | None | None | None | **Gatekeeper Control**| Lobby / Locked | Alert on Lock |
+| **Auto-Attendance (Real T0 Telemetry)**| Full (Audit) | View Register | None | None | None | **Live Roster** | Status Stamp | View Child |
 | **Morning Absence Critical Alert** | Full (Audit) | None | None | None | None | **Trigger Alert**| Status Stamp | **Receive Alert**|
 | **SpeedGrader Inline Canvas Correction** | Full (Audit) | Audit Pacing | None | None | None | **Grade & Mark** | Submit / View| View Child |
+| **Multi-Page Homework Ingestion & Canvas**| Full (Audit) | None | None | None | None | **Multi-Page Upload**| Multi-Page Submit| View Annotated|
 | **Staff Leave (CL/SL/EL/LOP) Application**| **Approve / Reject** | Substitute Match| None | Payroll LOP Sync | None | **Apply / Track**| None | None |
 | **PTM Slot Concurrency Booking (Locks)**| Full (Audit) | Faculty Audit | None | None | None | **Create Slots** | None | **Hold & Book** |
 | **PTM Completion & Notes Governance** | Full (Audit) | **Attendance Audit**| None | None | None | **Mark & Summary** | None | **Receive Notes**|
 | **Dual-Signature Student Exit / TC** | **Sign & Seal** | Inventory Sync| None | Dues Clearance | None | View Only | View Status | **Digital Sign** |
+| **Exit Clearance Admin Rollback & Reset**| **Rollback to Active**| None | None | None | None | None | None | None |
+| **Staff Payslip Line-Item Revision** | **Request Revision**| None | None | **Adjust Slips (Maker)**| None | View Updated | None | None |
+| **Admissions Follow-up Queue CRM** | Full (Audit) | None | None | None | **Full (Schedule & Call)**| None | None | None |
 
 ---
 
@@ -81,11 +86,15 @@ EDU360 follows a **Role-Optimized Platform Strategy** tailored to ergonomic work
 
 ### 4.1 Role 1: Student Portal (`/student` — Web-First)
 1. **Live Classroom Cockpit (LMS):** 1-click in-browser LiveKit WebRTC connection with active speaker spotlighting, screen share reception, and live doubts chat.
-2. **Dynamic 10-Minute Auto-Attendance Tracker:** Periodic background telemetry automatically logs attendance status. Students joining within 10 minutes receive `Present`; joining after 10 minutes marks `Late`; non-attendees mark `Absent`.
+2. **Dynamic 4-Tier Auto-Attendance & Gatekeeper Protocol:** Real-time background telemetry calculates elapsed minutes against PostgreSQL `LiveClass.started_at` ($T_0$):
+   - **$0\text{--}10\text{ min}$:** Auto-verified as `Present` (Green badge) and synced to SIS.
+   - **$10\text{--}15\text{ min}$:** Auto-flagged as `Late` (Amber badge) with teacher notification.
+   - **$15\text{--}20\text{ min}$:** Placed in `Pending Gatekeeper` holding state (`pending_gatekeeper: true`) with locked media stream awaiting 1-click teacher admittance.
+   - **$>20\text{ min}$:** Automated `Session Locked` lockout (`admitted: false, locked: true`), automatically stamped as `Absent`, and parent alerted immediately.
 3. **Period-Wise Subject Attendance Ledger:** Real-time visibility into period-level statuses across all subjects (`MATH-801`, `PHY-802`, etc.) with automatic parent-excused annotations backfilled upon approved leave.
 4. **Dynamic Admit Cards & Financial Fee Hold Gating:** Real-time hall tickets pulling directly from the Exam Coordinator's batch database. If the student has overdue fee arrears and lacks an administrative clearance override, the admit card download is locked with an informative fee resolution banner.
 5. **Medical Re-Examination Hall Ticket:** In cases where missed exams are approved by Administration, students receive updated re-exam tickets showing rescheduled date, time, and venue.
-6. **Homework Vault & Submission Engine:** Real-time alerts on new homework assignments. Multi-file upload dropzone with mobile camera capture and compression. Displays the teacher-evaluated SpeedGrader document with vector pen annotations and private remarks.
+6. **Multi-Page Homework Vault & Submission Engine:** Real-time alerts on new homework assignments. Multi-file upload dropzone with mobile camera capture, multi-page PDF compression, and SpeedGrader canvas review with teacher stylus corrections.
 7. **Sequential Roll Numbering & Multi-Year Ledger:** Newly enrolled students receive clean sequential roll numbers without class gaps and view fully populated annual fee milestones from Day 1.
 8. **Side-by-Side Portfolio (Participations & Achievements):** 2-pane portfolio separating institutional event participation from student-uploaded merit awards and competition certificates.
 9. **Personalized 'Focus Table' & Remedial Drills:** Actionable weekly study timetable highlighting low-scoring subject concepts co-tracked with parents and teachers.
@@ -94,8 +103,12 @@ EDU360 follows a **Role-Optimized Platform Strategy** tailored to ergonomic work
 
 ### 4.2 Role 2: Teacher Portal (`/teacher` — Web-First)
 1. **Teacher Home Dashboard & Dynamic Schedule Ticker:** Driven by `ClockProvider` highlighting active period, upcoming lectures, pending homework grading, and assigned examination invigilation duties synchronized with the Exam Coordinator.
-2. **Live Lecture Broadcaster Studio:** Integrated LiveKit WebRTC room broadcaster with digital whiteboard controls, mute-all capability, and automatic cloud recording.
-3. **SpeedGrader Studio (Browser Canvas):** 2-pane evaluation workspace displaying student submissions alongside grading rubrics. Teachers draw freehand stylus corrections, write remarks, and assign scores directly in the browser—automatically replacing the student file without manual re-uploading.
+2. **Live Lecture Broadcaster & 4-Tier Gatekeeper Cockpit:** Integrated LiveKit WebRTC room broadcaster with digital whiteboard controls, mute-all capability, and real-time student gatekeeper management:
+   - Evaluates real elapsed time from room inception ($T_0$).
+   - 1-click **Allow (Critical)** to admit students joining between 15–20 minutes with a critical tardiness stamp.
+   - 1-click **Deny (Absent)** to reject entry and persist `Absent` status to SIS.
+   - **Auto-Lock Session** trigger (`POST /api/teacher/live-classes/{id}/auto-lock`) for immediate security lockdown.
+3. **SpeedGrader Studio & Multi-Page Document Pipeline:** 2-pane evaluation workspace with server-side multi-page PDF decomposition (`GET /api/teacher/homework-file-pages`). Teachers upload multi-page assignments (`POST /api/teacher/homework/upload`), inspect submissions page-by-page, draw freehand stylus corrections, write remarks, and assign scores directly in the browser.
 4. **Homework Assignment & Cohort Notification Fan-Out:** When a teacher assigns homework (`POST /api/teacher/homework`), the system automatically dispatches dual notifications:
    - To **Students**: *"New Homework Assigned: [Title] ([Subject]) — Due: [Date]"*.
    - To **Parents**: *"New Homework Posted for Class [X]: [Title]. Due: [Date]. Please ensure timely completion."*
@@ -112,6 +125,7 @@ EDU360 follows a **Role-Optimized Platform Strategy** tailored to ergonomic work
 2. **Anti-Spam 'Moving Slider' Carousel:** Routine announcements, holiday notices, and event banners glide as top interactive slides, onboarding parents to open the app once daily without notification fatigue.
 3. **High-Signal Push Alerts & Targeted Notifications:** Push notifications reserved exclusively for urgent alerts:
    - **Morning Roll Call Absence Warnings** with 1-click excuse submission.
+   - **Late Class Gatekeeper & Session Lockout Notices**.
    - **Homework Assignment Oversight Alerts** indicating submission deadlines.
    - **Teacher Remarks & Focus Table Updates**.
    - **PTM Cancellations & Conference Summary Notes**.
@@ -124,7 +138,11 @@ EDU360 follows a **Role-Optimized Platform Strategy** tailored to ergonomic work
 ---
 
 ### 4.4 Role 4: Super Admin / Principal Console (`/admin` — Web-First)
-1. **Priority Triage Command Center (Red / Orange / Green Action Engine):** Highlights top institutional issues by priority, explains root cause, and provides 1-click administrative resolution buttons. Deprecated transport and physical inventory alerts are purged from triage pipelines to maintain high operational focus.
+1. **100% Live DB-Aggregated Executive Pulse:** Consolidates live institutional metrics queried directly from PostgreSQL, eliminating all static fallback values:
+   - **Accounts & Inflows:** Today's collections sum and gateway settlement pipeline from `PaymentTransaction`.
+   - **Defaulter Aging & Waivers:** Live overdue aging tiers (<30d, 30–60d, >60d critical) and pending fee waiver count from `FeeDefaulter`.
+   - **Payroll Batch Status:** Current month batch status, total staff count, gross totals, and net payable from `PayrollBatch`.
+   - **Action Queue:** Live count of pending exit clearances (`ExitClearance`) and pending staff permissions.
 2. **Atomic Single-Pass SIS Onboarding Engine:** Converts admissions leads into enrolled students in a single ACID transaction (`POST /api/admin/crm/enquiries/{id}/convert`):
    - Computes next sequential roll number via `_next_sequential_roll_no`.
    - Automatically seeds 6 standardized annual fee milestones via `_seed_student_fee_milestones`.
@@ -132,12 +150,14 @@ EDU360 follows a **Role-Optimized Platform Strategy** tailored to ergonomic work
    - Applies 15% sibling discount if sibling is enrolled.
    - Generates initial admission invoice in Accounts Coordinator ledger.
    - Propagates new student to Teacher, Academic, and Exam rosters immediately.
-3. **Student Lifecycle Termination (`Withdrawn` Status):** When exit clearance is physically verified, student status transitions to `Withdrawn`. All active student count metrics, exam rosters, and defaulter queries automatically filter out withdrawn students.
+3. **Student Lifecycle Termination & Administrative Rollback (`DELETE /api/admin/exit-clearances/{id}`):**
+   - When exit clearance is completed, student status transitions to `Withdrawn`. All active student count metrics, exam rosters, and defaulter queries automatically filter out withdrawn students.
+   - If exit clearance was initiated erroneously, Super Admin can execute **Administrative Rollback**, which deletes the exit clearance record and automatically restores the student's status back to `Active` in PostgreSQL.
 4. **Administrative Override & Governance Engine:** Five concrete executive bypass domains enabling the Principal to override student leave rejections, force-close stalled SLA tasks, decouple exam moderation freezes, and clear fee hall-ticket blocks. Downstream roles are locked out (`403 Forbidden`) from reversing executive decisions.
 5. **Dynamic Homeroom Teacher Override Notification Cascade:** When an administrative leave override is executed, the system resolves the student's exact homeroom teacher user ID and dispatches a high-priority `ADMIN_OVERRIDE_ALERT` with executive justification notes.
 6. **Medical Re-Exam Adjudication:** Principal reviews parent re-exam requests (`ReExamRequest`), verifies submitted medical evidence, and approves the petition for Exam Coordinator scheduling.
-7. **Four-Eye Payroll Authorization (Checker Role):** Principal reviews monthly salary batch computed by Accounts Coordinator (net wire, tax deductions, LOP penalties) and applies executive authorization signature before bank disbursement.
-8. **Dual-Signature Student Exit / TC Clearance:** Orchestrates institutional sign-offs across Library, Labs, Sports, and Finance. Requires both Parent Digital Approval (OTP) and Principal Scanned Physical Signature before permanent vault sealing.
+7. **Four-Eye Payroll Authorization & Revision Loop:** Principal audits monthly salary batch computed by Accounts Coordinator. If adjustments are required, Principal requests revisions with audit remarks (`POST /api/finance/payroll/batches/{id}/request-revision`), prompting slip-level adjustments before final authorization and disbursement.
+8. **Dual-Signature Student Exit / TC Clearance:** Orchestrates institutional sign-offs across Library, Labs, Sports, and Finance. Validates fee clearance against real database records, formats dynamic SHA-256 scan certificates (`#TC-{id.padStart(4, '0')}-REG`), and requires both Parent Digital Approval (OTP) and Principal Scanned Physical Signature before permanent vault sealing.
 
 ---
 
@@ -156,17 +176,18 @@ EDU360 follows a **Role-Optimized Platform Strategy** tailored to ergonomic work
 ### 4.6 Role 6: Accounts Coordinator Portal (`/accounts_coordinator` — Web-First)
 1. **Institutional Fee Structure Engine (`FeeStructure`):** Configures standardized class-wise annual fee structures (Tuition Fee, Term 1, Term 2, LMS Digital Fee, Lab/Library Fee, Activity Fee) serving as the single source of truth for all billing.
 2. **Dynamic Fee Aging Days Calculation:** `days_overdue` calculates dynamically against current UTC date vs student `created_at` timestamp rather than static database integers.
-3. **3-Tier Fee Aging Ledger & Defaulter Triage:** Tracks receivables categorized into Aging Tiers (1–30 days, 31–60 days, 60+ days overdue) with 1-click bulk SMS/Email payment reminder triggers.
+3. **3-Tier Fee Aging Ledger & Defaulter Triage:** Tracks receivables categorized into Aging Tiers (1–30 days, 31–60 days, 60+ days overdue) with 1-click bulk SMS/Email payment reminder triggers and fee waiver approvals.
 4. **Physical Counter Collection Engine:** Point-of-sale cashier modal for recording manual cash, cheque, Demand Draft, or POS card payments (`POST /api/finance/defaulters/{id}/pay`). Enforces zero-overpayment guards, auto-reconciles matching parent milestones, and generates counter receipts.
 5. **Bank Reconciliation Auto-Settlement to Defaulters:** When an online transaction is reconciled (`POST /api/finance/transactions/{id}/reconcile`), the system automatically deducts from the matching student's `FeeDefaulter` balance, marks it `Paid` upon zero balance, and clears the financial hold on exam admit cards.
 6. **Staff Payroll & LOP Deduction Engine (Maker Role):** Computes monthly institutional payroll (`POST /api/finance/payroll/batches/generate`) by cross-referencing staff attendance and approved *Loss of Pay (LOP)* leaves. Formats itemized payslips (Basic, HRA, DA, PF, PT, TDS, LOP deductions).
-7. **Four-Eye Separation of Duties Workflow:** Submits draft payroll batches to the Principal for executive authorization. Transmits bank wire instructions only upon cryptographic Principal sign-off.
+7. **Granular Staff Payslip Audit Revision (`PATCH /api/finance/payroll/slips/{id}`):** When a batch is returned for revision by Admin, Accounts Coordinator can adjust individual staff payslips—updating LOP days, LOP deductions, TDS tax, special allowances, or setting disbursement status to `On Hold`—which automatically recalculates the payslip net salary and parent batch totals (`gross_total`, `total_deductions`, `net_payable`) prior to resubmission (`POST /payroll/batches/{id}/resubmit`).
+8. **Four-Eye Separation of Duties Workflow:** Submits draft payroll batches to the Principal for executive authorization. Transmits bank wire instructions only upon cryptographic Principal sign-off.
 
 ---
 
 ### 4.7 Role 7: Admissions Coordinator Portal (`/admissions_coordinator` — Web-First)
 1. **24/7 AI Chatbot & Lead Ingestion CRM:** Captures incoming parent admission inquiries, answers standard queries (fee brackets, curriculum, transport routes), and routes high-intent prospects to human counselors.
-2. **Follow-Up Call Tracker & Tele-Counseling Log:** Logs tele-counseling notes (*"Campus visit booked"*, *"Waiting on report card"*), tracks lead conversion velocity, and sets call reminders.
+2. **Scheduled Follow-Up CRM Engine (`AdmissionFollowup`):** Relational pipeline for scheduling prospective parent callbacks (`POST /api/admin/crm/enquiries/{id}/followups`), accessing today's active reminder queue (`GET /api/admin/crm/followups`), completing follow-ups with call disposition notes and outcomes (`Active`/`Passive`), and purging invalid leads (`DELETE /api/admin/crm/enquiries/{id}`).
 3. **Single-Click Atomic SIS Conversion:** Converts admitted candidates directly into enrolled students (`POST /api/admin/crm/enquiries/{id}/convert`). Generates sequential roll numbers, seeds annual fee milestones, links `parent_user_id`, assigns bus routes, and vaults compliance documents.
 4. **Sibling Linking & Automated Discount Engine:** Detects enrolled siblings and applies a 15% tuition fee waiver automatically, generating the initial Admission & Registration Fee invoice in Accounts Coordinator automatically.
 5. **Secondary Dossier Synchronization:** Captures comprehensive secondary student information (emergency contacts, medical history, dietary preferences, languages, career ambitions) into the student's global SIS record.
@@ -194,6 +215,9 @@ EDU360 follows a **Role-Optimized Platform Strategy** tailored to ergonomic work
 │     Admit Card Gate│     Payroll & LOP  │     Override State │     Syllabus Sync       │
 ├────────────────────┴────────────────────┴────────────────────┴─────────────────────────┤
 │ 5.9 Medical Re-Exam Protocol (Parent -> Admin -> Exam Coordinator)                     │
+├────────────────────────────────────────────────────────────────────────────────────────┤
+│ 5.10 4-Tier Live Gatekeeper & Session Auto-Lock (Real T0 WebRTC Attendance)            │
+│ 5.11 Four-Eye Payroll Audit Revision Loop (Admin Reject -> Slip Patch -> Resubmit)     │
 └────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -521,6 +545,109 @@ sequenceDiagram
 | **Step 2** | Principal / Admin | Reviews documentary evidence and approves petition for scheduling. | Status transitions to `Approved by Admin`; alerts Exam Coordinator. |
 | **Step 3** | Exam Coordinator | Allocates dedicated re-examination date, venue, and chief invigilator. | Status transitions to `Scheduled`; generates linked `ExamSchedule`. |
 | **Step 4** | Student & Parent | Student portal generates updated medical re-exam admit card with QR code. | Real-time notification dispatched to parent mobile app. |
+
+---
+
+### 5.10 Live Classroom 4-Tier Gatekeeper & Automated Session Auto-Lock Workflow
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Teacher as Teacher (Host)
+    participant FE as Teacher Cockpit
+    participant API as FastAPI Backend
+    participant DB as PostgreSQL DB
+    actor Student as Student (Candidate)
+    actor Parent as Parent (Mobile)
+
+    Teacher->>FE: Clicks "Start Live Class" (Subject: Math, Class 8-B)
+    FE->>API: POST /api/livekit/rooms/start
+    API->>DB: INSERT/UPDATE live_classes SET status='live', started_at=NOW() (T0)
+    Note over API,DB: Room T0 clock locked into PostgreSQL
+    alt Join within 0 to 10 Minutes (Elapsed <= 10m)
+        Student->>API: POST /api/livekit/rooms/{name}/join
+        API->>API: Elapsed = Now - T0 <= 10m
+        API->>DB: UPSERT attendance_records (status='Present', teacher_override=FALSE)
+        API-->>Student: Return admitted=TRUE, status='Present' (Green badge)
+    else Join between 10 to 15 Minutes (10m < Elapsed <= 15m)
+        Student->>API: POST /api/livekit/rooms/{name}/join
+        API->>DB: UPSERT attendance_records (status='Late', minutes_late=Elapsed)
+        API->>Teacher: Dispatches URGENT Notification: "Late Join: Student joined +12.5m"
+        API-->>Student: Return admitted=TRUE, status='Late' (Amber badge)
+    else Join between 15 to 20 Minutes (15m < Elapsed <= 20m)
+        Student->>API: POST /api/livekit/rooms/{name}/join
+        API->>DB: UPSERT attendance_records (status='Pending Gatekeeper')
+        API->>Teacher: Dispatches CRITICAL Notification: "Gatekeeper Lobby Hold: Student"
+        API-->>Student: Return admitted=FALSE, pending_gatekeeper=TRUE (Lobby Hold Screen)
+        alt Teacher Admits Student
+            Teacher->>API: POST /api/teacher/live-classes/{id}/attendance/{rec_id}/override (Status: Critical)
+            API->>DB: UPDATE attendance_records SET status='Critical (Too Late)', teacher_override=TRUE
+            API-->>Student: Next poll admits to live room with Critical status stamp
+        else Teacher Rejects Student
+            Teacher->>API: POST /api/teacher/live-classes/{id}/attendance/{rec_id}/override (Status: Absent)
+            API->>DB: UPDATE attendance_records SET status='Absent', teacher_override=TRUE
+            API-->>Student: Next poll disconnects with Absent lock reason
+        end
+    else Join after 20 Minutes (Elapsed > 20m) OR Auto-Lock Triggered
+        opt Teacher manual or scheduled lock
+            Teacher->>API: POST /api/teacher/live-classes/{id}/auto-lock
+        end
+        Student->>API: POST /api/livekit/rooms/{name}/join
+        API->>DB: UPSERT attendance_records (status='Absent')
+        API->>Parent: Dispatches CRITICAL Alert: "Live Class Entry Locked (>20m). Marked Absent."
+        API-->>Student: Return admitted=FALSE, locked=TRUE ("Session Locked (>20m threshold).")
+    end
+```
+
+| Step | Actor / System | Rule / Action Executed | System Output & State Transition |
+| :---: | :--- | :--- | :--- |
+| **Step 1** | Teacher | Launches live online lecture room from Teacher Portal. | PostgreSQL stamps `LiveClass.started_at` ($T_0$); sets room status to `live`. |
+| **Step 2** | Tier 1 (0–10m) | Student connects within 10 minutes of session start. | Auto-verified as `Present`; attendance record written to database and synced to SIS. |
+| **Step 3** | Tier 2 (10–15m) | Student joins between 10–15 minutes into class. | Auto-flagged as `Late`; alert dispatched to teacher with quick override options. |
+| **Step 4** | Tier 3 (15–20m) | Student joins between 15–20 minutes into class. | Placed in `Pending Gatekeeper` lobby; teacher must explicitly click **Allow** or **Deny**. |
+| **Step 5** | Tier 4 (>20m) | Student joins >20 minutes late or room is locked. | Entry locked (`admitted: false, locked: true`); marked `Absent`; critical alert to parent. |
+
+---
+
+### 5.11 Four-Eye Payroll Audit Revision & Slip Recalculation Loop
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Accounts as Accounts Coordinator (Maker)
+    participant API as FastAPI Backend
+    participant DB as PostgreSQL DB
+    actor Admin as Principal / Super Admin (Checker)
+    actor Teacher as Faculty Member
+
+    Accounts->>API: POST /api/finance/payroll/batches/generate (Month: "November 2026")
+    API->>DB: Query LOP days & compute initial batch (gross_total, deductions, net_payable)
+    API->>DB: INSERT INTO payroll_batches (status='DRAFT_PENDING_APPROVAL')
+    API->>Admin: Alert: "Payroll Batch Ready for Executive Audit"
+    Admin->>API: Reviews batch in Executive Pulse; discovers LOP discrepancy for 1 teacher
+    Admin->>API: POST /api/finance/payroll/batches/{id}/request-revision (Remarks: "Verify medical certificate for Teacher X LOP")
+    API->>DB: UPDATE payroll_batches SET status='UNDER_REVISION', audit_comments='...'
+    API->>Accounts: Alert: "Payroll Batch Returned for Revision by Principal"
+    Accounts->>API: PATCH /api/finance/payroll/slips/{slip_id} (loss_of_pay_days=0, loss_of_pay_deduction=0.0)
+    API->>DB: Recalculate slip: gross, total_deductions, net_salary
+    API->>DB: Aggregate all active slips -> Recalculate batch gross_total, total_deductions, net_payable
+    Accounts->>API: POST /api/finance/payroll/batches/{id}/resubmit
+    API->>DB: UPDATE payroll_batches SET status='SUBMITTED_FOR_AUDIT'
+    API->>Admin: Alert: "Revised Payroll Batch Resubmitted for Authorization"
+    Admin->>API: POST /api/finance/payroll/batches/{id}/authorize (Principal Digital Seal)
+    API->>DB: UPDATE payroll_batches SET status='AUTHORIZED', authorized_by='Principal'
+    Accounts->>API: POST /api/finance/payroll/batches/{id}/disburse
+    API->>DB: UPDATE payroll_batches SET status='DISBURSED'
+    API->>Teacher: Releases Updated Individual Payslip to Teacher Portal
+```
+
+| Step | Actor / System | Rule / Action Executed | System Output & State Transition |
+| :---: | :--- | :--- | :--- |
+| **Step 1** | Accounts Coordinator | Compiles initial monthly draft batch with LOP calculations; submits for review. | Status set to `DRAFT_PENDING_APPROVAL`; figures visible in Principal Executive Pulse. |
+| **Step 2** | Principal (Checker) | Inspects payslip itemizations; identifies discrepancy; requests revision. | Batch transitions to `UNDER_REVISION`; audit comments recorded. |
+| **Step 3** | Accounts (Maker) | Modifies specific payslip via `PATCH /payroll/slips/{id}` (adjusts LOP/TDS/allowances). | Slip net salary recalculates; parent batch totals automatically updated. |
+| **Step 4** | Accounts (Maker) | Resubmits revised batch to Administration (`POST /payroll/batches/{id}/resubmit`). | Batch status transitions to `SUBMITTED_FOR_AUDIT`; Principal re-notified. |
+| **Step 5** | Principal (Checker) | Authorizes validated batch; Accounts Coordinator executes bank disbursement wire. | Status transitions to `AUTHORIZED` then `DISBURSED`; individual payslips unlocked. |
 
 ---
 

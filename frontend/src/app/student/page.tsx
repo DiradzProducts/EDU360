@@ -292,27 +292,6 @@ function StandardStudentDashboard() {
   const isMorningBreak = currentMinutes >= 600 && currentMinutes < 630; // 10:00 - 10:30 AM
   const isLunchBreak = currentMinutes >= 720 && currentMinutes < 780;   // 12:00 - 01:00 PM
 
-  // Live Exam Check: ONLY mounts if an exam is scheduled for today, lifecycle is LIVE/COMMENCED, and not submitted
-  const liveTodayExam = useMemo(() => {
-    if (!studentExamSchedules || studentExamSchedules.length === 0) return null;
-    if (examSubmissionState === 'completed') return null;
-
-    const todayYMD = currentSystemTime.toISOString().split('T')[0];
-
-    for (const s of studentExamSchedules) {
-      const cleanDate = (s.exam_date || '').trim();
-      const isToday = cleanDate === todayYMD || cleanDate.toLowerCase().includes('today') || cleanDate.toLowerCase().includes('live');
-      if (!isToday) continue;
-
-      if ((s as any).session_status === 'CONCLUDED' || s.lifecycle_status === 'CONCLUDED') continue;
-      if ((s as any).session_status === 'SCHEDULED') continue;
-      if (s.lifecycle_status === 'LIVE' || (s as any).session_status === 'COMMENCED') {
-        return s;
-      }
-    }
-    return null;
-  }, [studentExamSchedules, examSubmissionState, currentSystemTime]);
-
   const isExamTimeExpired = (timeStr?: string, examDate?: string): boolean => {
     if (!timeStr) return false;
     try {
@@ -325,15 +304,15 @@ function StandardStudentDashboard() {
         const meridiem = match[3].toUpperCase();
         if (meridiem === 'PM' && hours < 12) hours += 12;
         if (meridiem === 'AM' && hours === 12) hours = 0;
-        const now = new Date();
+        const now = currentSystemTime;
         const examEndMins = hours * 60 + minutes;
         const currentMins = now.getHours() * 60 + now.getMinutes();
-        if (examDate && examDate !== 'Today') {
+        if (examDate && !examDate.toLowerCase().includes('today') && !examDate.toLowerCase().includes('live')) {
           const examD = new Date(examDate);
           if (!isNaN(examD.getTime())) {
-            const today = new Date();
-            today.setHours(0,0,0,0);
-            examD.setHours(0,0,0,0);
+            const today = new Date(now);
+            today.setHours(0, 0, 0, 0);
+            examD.setHours(0, 0, 0, 0);
             if (today.getTime() > examD.getTime()) return true;
             if (today.getTime() < examD.getTime()) return false;
           }
@@ -343,6 +322,27 @@ function StandardStudentDashboard() {
     } catch {}
     return false;
   };
+
+  // Live Exam Check: ONLY mounts if an exam is scheduled for today, within active time window, not CONCLUDED, and not submitted
+  const liveTodayExam = useMemo(() => {
+    if (!studentExamSchedules || studentExamSchedules.length === 0) return null;
+    if (examSubmissionState === 'completed') return null;
+
+    const todayYMD = currentSystemTime.toISOString().split('T')[0];
+
+    for (const s of studentExamSchedules) {
+      const cleanDate = (s.exam_date || '').trim();
+      const isToday = cleanDate === todayYMD || cleanDate.toLowerCase().includes('today') || cleanDate.toLowerCase().includes('live');
+      if (!isToday) continue;
+
+      if ((s as any).session_status === 'CONCLUDED' || s.lifecycle_status === 'CONCLUDED') continue;
+      if (isExamTimeExpired(`${s.start_time || ''} - ${s.end_time || ''}`, s.exam_date)) continue;
+      if (s.lifecycle_status === 'LIVE' || (s as any).session_status === 'COMMENCED' || (s as any).session_status === 'SCHEDULED') {
+        return s;
+      }
+    }
+    return null;
+  }, [studentExamSchedules, examSubmissionState, currentSystemTime]);
 
   const handleDismissExamAlert = () => {
     setNewExamStudentAlert(null);
@@ -512,23 +512,55 @@ function StandardStudentDashboard() {
   }, []);
 
   // Live Class Simulation State
+  const STUDENT_LIVE_ROOMS = [
+    { code: 'MATH-801', label: 'Math', subject: 'Mathematics', roomName: 'class-8b-mathematics', title: 'Class 8-B Mathematics: Quadratic Equations & Roots', classId: 1, periodNo: 1 },
+    { code: 'PHYS-802', label: 'Physics', subject: 'Physics', roomName: 'class-8b-physics', title: 'Class 8-B Physics: Optics & Laws of Motion', classId: 102, periodNo: 2 },
+    { code: 'CHEM-803', label: 'Chemistry', subject: 'Chemistry', roomName: 'class-8b-chemistry', title: 'Class 8-B Chemistry: Atomic Structure & Bonding', classId: 103, periodNo: 4 },
+    { code: 'ENG-804', label: 'English', subject: 'English Literature', roomName: 'class-8b-english', title: 'Class 8-B English: Rhetoric & Literary Analysis', classId: 104, periodNo: 5 },
+    { code: 'CS-805', label: 'Computers', subject: 'Computer Science', roomName: 'class-8b-computers', title: 'Class 8-B Computer Science: Python & Data Structures', classId: 105, periodNo: 6 },
+  ];
+  const [selectedLiveRoomCode, setSelectedLiveRoomCode] = useState<string>('MATH-801');
+  const [liveRoomsMap, setLiveRoomsMap] = useState<Record<string, any>>({});
   const [isLiveClassModalOpen, setIsLiveClassModalOpen] = useState(false);
-  const [hasJoinedLive, setHasJoinedLive] = useState(false);
+  const [joinedSessionEpochs, setJoinedSessionEpochs] = useState<Record<string, number>>({});
   const [attendanceTimestamp, setAttendanceTimestamp] = useState<string | null>(null);
   const [liveRoomStatus, setLiveRoomStatus] = useState<any>(null);
+
+  const selectedLiveRoom = STUDENT_LIVE_ROOMS.find(r => r.code === selectedLiveRoomCode) || STUDENT_LIVE_ROOMS[0];
+  const hasJoinedLive = Boolean(
+    liveRoomStatus?.is_live &&
+    liveRoomStatus?.started_epoch &&
+    joinedSessionEpochs[selectedLiveRoomCode] === liveRoomStatus.started_epoch
+  );
 
   useEffect(() => {
     async function checkLiveStatus() {
       try {
-        const st = await api.getLiveRoomStatus('class-8b-mathematics');
-        if (st) setLiveRoomStatus(st);
+        const results = await Promise.all(
+          STUDENT_LIVE_ROOMS.map(async (r) => {
+            try {
+              const st = await api.getLiveRoomStatus(r.roomName);
+              return [r.code, st] as const;
+            } catch {
+              return [r.code, null] as const;
+            }
+          })
+        );
+        const nextMap: Record<string, any> = {};
+        for (const [code, st] of results) {
+          if (st) nextMap[code] = st;
+        }
+        setLiveRoomsMap(nextMap);
+        if (nextMap[selectedLiveRoomCode]) {
+          setLiveRoomStatus(nextMap[selectedLiveRoomCode]);
+        }
       } catch {}
     }
     checkLiveStatus();
     ClockProvider.syncWithBackend().catch(() => {});
     const iv = setInterval(checkLiveStatus, 3000);
     return () => clearInterval(iv);
-  }, []);
+  }, [selectedLiveRoomCode]);
 
   // Homework & Annotations State
   const [submission, setSubmission] = useState<HomeworkSubmission | null>(null);
@@ -713,7 +745,11 @@ function StandardStudentDashboard() {
   const handleSubmitTaskWorksheet = async (task: Homework, isLate: boolean = false) => {
     setIsUploadingHomework(true);
     try {
-      const fileUrl = selectedFileForUpload ? `/uploads/${selectedFileForUpload.name}` : '/samples/math_worksheet.png';
+      let fileUrl = '/samples/math_worksheet.png';
+      if (selectedFileForUpload) {
+        const uploaded = await api.uploadHomeworkFile(selectedFileForUpload);
+        fileUrl = uploaded.file_url;
+      }
       const updatedSub = await api.submitHomework(task.id, currentStudentId, fileUrl);
       setSubmission(updatedSub);
       setHomeworkSubmittedSuccess(true);
@@ -876,10 +912,26 @@ function StandardStudentDashboard() {
       }).catch(() => {});
     };
 
+    const syncHomework = () => {
+      api.getStudentHomework(undefined, undefined, undefined, currentStudentId).then(res => {
+        if (Array.isArray(res)) {
+          setStudentHomeworkList(res);
+        }
+      }).catch(() => {});
+    };
+
+    const handleGlobalNotifEvent = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.notification_type === 'HOMEWORK_ASSIGNED' || detail?.type === 'HOMEWORK_ASSIGNED') {
+        syncHomework();
+      }
+    };
+
     window.addEventListener('storage', syncSchedulesFromStorage);
     window.addEventListener('storage', syncSubstitutions);
     window.addEventListener('edu360_exam_schedules_updated', syncSchedulesFromStorage);
     window.addEventListener('edu360_substitutions_updated', syncSubstitutions);
+    window.addEventListener('edu360_notification_event', handleGlobalNotifEvent);
 
     let bc: BroadcastChannel | null = null;
     try {
@@ -887,6 +939,8 @@ function StandardStudentDashboard() {
       bc.onmessage = (event) => {
         if (event.data?.type === 'SUBSTITUTION_ASSIGNED' || event.data?.type === 'PROXY_ASSIGNED') {
           syncSubstitutions();
+        } else if (event.data?.type === 'HOMEWORK_ASSIGNED' || event.data?.notification_type === 'HOMEWORK_ASSIGNED') {
+          syncHomework();
         }
       };
     } catch {}
@@ -896,9 +950,10 @@ function StandardStudentDashboard() {
       window.removeEventListener('storage', syncSubstitutions);
       window.removeEventListener('edu360_exam_schedules_updated', syncSchedulesFromStorage);
       window.removeEventListener('edu360_substitutions_updated', syncSubstitutions);
+      window.removeEventListener('edu360_notification_event', handleGlobalNotifEvent);
       if (bc) bc.close();
     };
-  }, [user?.class_name, user?.section]);
+  }, [user?.class_name, user?.section, currentStudentId]);
 
   // Continuous Carousel Auto-Advancement (pauses on hover)
   useEffect(() => {
@@ -975,8 +1030,8 @@ function StandardStudentDashboard() {
     if (!selectedFileForUpload) return;
     setIsUploadingHomework(true);
     try {
-      const fileUrl = `/samples/${selectedFileForUpload.name || 'math_worksheet.png'}`;
-      await api.submitHomework(1, 1, fileUrl);
+      const uploaded = await api.uploadHomeworkFile(selectedFileForUpload);
+      await api.submitHomework(1, 1, uploaded.file_url);
       setIsUploadingHomework(false);
       setHomeworkSubmittedSuccess(true);
       triggerToast('Worksheet PDF submitted successfully! Awaiting teacher grading.');
@@ -1666,7 +1721,7 @@ function StandardStudentDashboard() {
                               <span className="h-2 w-2 rounded-full bg-rose-500 animate-pulse" />
                               <span>{activePeriod.periodNum} Live • {activePeriod.subject} ({activePeriod.timing})</span>
                             </span>
-                          ) : isSchoolConcluded ? (
+                          ) : (isSchoolConcluded && !Boolean(liveRoomStatus?.is_live) && !Object.values(liveRoomsMap).some((r: any) => r?.is_live)) ? (
                             <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 px-3 py-1 text-xs font-bold">
                               <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
                               <span>Academic Day Concluded ✓ • 6/6 Periods Attended</span>
@@ -1734,7 +1789,33 @@ function StandardStudentDashboard() {
 
                   {/* Right: Primary & Secondary Action Group */}
                   <div className="flex flex-wrap lg:flex-col items-stretch lg:items-end gap-2.5 shrink-0">
-                    {!isSchoolConcluded ? (
+                    {/* 5-Subject Live Room Switcher */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {STUDENT_LIVE_ROOMS.map((rm) => {
+                        const rmLive = Boolean(liveRoomsMap[rm.code]?.is_live);
+                        const isSel = selectedLiveRoomCode === rm.code;
+                        return (
+                          <button
+                            key={rm.code}
+                            type="button"
+                            onClick={() => {
+                              setSelectedLiveRoomCode(rm.code);
+                              setLiveRoomStatus(liveRoomsMap[rm.code] || null);
+                            }}
+                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-bold border transition-all cursor-pointer ${
+                              isSel
+                                ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            {rmLive && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />}
+                            <span>{rm.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {(!isSchoolConcluded || Boolean(liveRoomStatus?.is_live) || Object.values(liveRoomsMap).some((r: any) => r?.is_live)) ? (
                       <button
                         onClick={handleJoinLiveClass}
                         className={`flex items-center justify-center gap-2 rounded-xl px-5 py-3 text-xs font-bold text-white shadow-lg transition-all duration-200 active:scale-98 border cursor-pointer ${
@@ -1746,10 +1827,10 @@ function StandardStudentDashboard() {
                         <Video className="h-4 w-4" />
                         <span>
                           {hasJoinedLive 
-                            ? 'Return to Live Classroom Stream' 
+                            ? `Return to ${selectedLiveRoom.subject} Stream` 
                             : (liveRoomStatus?.is_live || activePeriod) 
-                              ? `▶ Join Live Class (${activePeriod ? activePeriod.subject : 'In Session'})` 
-                              : '⏳ Enter Waiting Lobby (Class Not Live Yet)'}
+                              ? `▶ Join Live Class (${selectedLiveRoom.subject})` 
+                              : `⏳ Enter Waiting Lobby (${selectedLiveRoom.subject})`}
                         </span>
                       </button>
                     ) : (
@@ -2533,7 +2614,9 @@ function StandardStudentDashboard() {
                       <span className="rounded-full bg-blue-100 text-blue-800 dark:bg-blue-950/70 dark:text-blue-300 dark:border-blue-800 px-2.5 py-0.5 text-xs font-bold border border-blue-200">
                         Academic Workstreams
                       </span>
-                      <span className="text-xs text-slate-500 dark:text-slate-400">Class 8-A Multi-Track Academic Ledger</span>
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        {user?.class_name ? `${user.class_name}${user.section ? `-${user.section}` : ''}` : 'Class 8-B'} Multi-Track Academic Ledger
+                      </span>
                     </div>
                     <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white mt-1">
                       Homework &amp; Assignments Module
@@ -4780,15 +4863,15 @@ function StandardStudentDashboard() {
                     <Video className="h-3.5 w-3.5 text-indigo-500" />
                     <span>Open Recordings Archive &rarr;</span>
                   </button>
-                  {activePeriod ? (
+                  {(activePeriod || Boolean(liveRoomStatus?.is_live) || Object.values(liveRoomsMap).some((r: any) => r?.is_live)) ? (
                     <button
                       onClick={handleJoinLiveClass}
                       className="inline-flex items-center gap-2 rounded-xl bg-[var(--primary)] hover:opacity-95 text-white px-4 py-2 text-xs font-bold shadow-md shadow-[var(--primary)]/20 transition-all cursor-pointer"
                     >
                       <Radio className="h-3.5 w-3.5 animate-pulse" />
-                      <span>Join Active {activePeriod.periodNum}</span>
+                      <span>Join Active {activePeriod ? activePeriod.periodNum : selectedLiveRoom.subject}</span>
                     </button>
-                  ) : isSchoolConcluded ? (
+                  ) : (isSchoolConcluded && !Boolean(liveRoomStatus?.is_live) && !Object.values(liveRoomsMap).some((r: any) => r?.is_live)) ? (
                     <button
                       onClick={() => setActiveNav('recordings')}
                       className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 text-xs font-bold shadow-md shadow-emerald-500/20 transition-all cursor-pointer"
@@ -4868,7 +4951,7 @@ function StandardStudentDashboard() {
                     </div>
                   </div>
                 </div>
-              ) : isSchoolConcluded ? (
+              ) : (isSchoolConcluded && !Boolean(liveRoomStatus?.is_live) && !Object.values(liveRoomsMap).some((r: any) => r?.is_live)) ? (
                 <div className="rounded-3xl border border-emerald-500/30 bg-gradient-to-br from-emerald-950/40 via-slate-900 to-[#0F172A] text-white p-6 sm:p-8 shadow-xl space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div className="space-y-1.5">
@@ -6378,26 +6461,34 @@ function StandardStudentDashboard() {
       <EduVideoConferenceModal 
         isOpen={isLiveClassModalOpen}
         onClose={() => setIsLiveClassModalOpen(false)}
-        roomName="class-8b-mathematics"
-        roomTitle="Class 8-B Mathematics: Quadratic Equations & Roots"
+        roomName={selectedLiveRoom.roomName}
+        roomTitle={selectedLiveRoom.title}
         userName={user?.name || "Aarav Sharma"}
         userRole="STUDENT"
         studentId={currentStudentId}
-        classId={(user as any)?.class_id || 1}
+        classId={selectedLiveRoom.classId}
+        subjectCode={selectedLiveRoom.code}
+        periodNo={selectedLiveRoom.periodNo}
         studentContextName={user?.name || "Aarav Sharma"}
         onAttendanceVerified={(data?: { minutesElapsed?: number; status?: string }) => {
           const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
           setAttendanceTimestamp(nowStr);
-          setHasJoinedLive(true);
-          const elapsed = data?.minutesElapsed ?? 3.5;
-          const status = data?.status ?? (elapsed <= 10.0 ? 'Present' : 'Late');
-          if (status === 'Late') {
-            triggerToast(`⚠️ Joined +${elapsed.toFixed(1)}m into session: Flagged LATE (>10m stipulation). Pending Teacher Approval.`);
-          } else {
-            triggerToast(`🟢 LiveKit WebRTC Connected: Auto-Attendance Verified as PRESENT (joined +${elapsed.toFixed(1)}m on-time).`);
+          if (liveRoomStatus?.started_epoch) {
+            setJoinedSessionEpochs(prev => ({ ...prev, [selectedLiveRoomCode]: liveRoomStatus.started_epoch }));
           }
-          const effectiveClassId = (user as any)?.class_id || 1;
-          api.simulateJoin(effectiveClassId, currentStudentId, elapsed).catch(() => {});
+          const elapsed = data?.minutesElapsed ?? 0;
+          const status = data?.status ?? (elapsed <= 10.0 ? 'Present' : elapsed <= 15.0 ? 'Late' : elapsed <= 20.0 ? 'Pending Gatekeeper' : 'Absent');
+          if (status === 'Absent') {
+            triggerToast(`🔴 Session Locked (>20m elapsed): Marked ABSENT in SIS.`);
+          } else if (status === 'Pending Gatekeeper') {
+            triggerToast(`🟠 Joined +${elapsed.toFixed(1)}m (15–20m window): Waiting for Teacher Gatekeeper Allow/Deny.`);
+          } else if (status === 'Critical') {
+            triggerToast(`🔴 Teacher Allowed (+${elapsed.toFixed(1)}m): Marked CRITICAL (Too Late) in SIS.`);
+          } else if (status === 'Late') {
+            triggerToast(`🟡 Joined +${elapsed.toFixed(1)}m (10–15m window): Flagged LATE in SIS.`);
+          } else {
+            triggerToast(`🟢 LiveKit WebRTC Connected: Marked PRESENT (≤10m) in SIS.`);
+          }
         }}
       />
 
@@ -7011,9 +7102,9 @@ function StandardStudentDashboard() {
         isOpen={isOnlineExamOpen}
         onClose={() => setIsOnlineExamOpen(false)}
         candidateId={currentStudentId}
-        scheduleId={studentExamSchedules[0]?.id || 1}
-        examTitle={`${onlineExamSubject}: ${onlineExamTopic}`}
-        subject={onlineExamSubject}
+        scheduleId={liveTodayExam?.id || studentExamSchedules[0]?.id || 1}
+        examTitle={liveTodayExam?.title || `${onlineExamSubject}: ${onlineExamTopic}`}
+        subject={liveTodayExam?.subject || onlineExamSubject}
         durationMinutes={onlineExamDuration}
         questionPrompt={onlineExamPrompt}
         maxMarks={onlineExamMaxMarks}

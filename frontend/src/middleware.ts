@@ -20,14 +20,20 @@ export function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
   // Check if current route is a protected portal route
+  const isAuthRoute = pathname === '/login' || pathname === '/register';
   const isProtected = PROTECTED_ROUTES.some(route => pathname === route || pathname.startsWith(`${route}/`));
+
+  // Retrieve institutional session cookie
+  const sessionCookie = request.cookies.get('edu360_session')?.value;
+
+  // Keep already-authenticated users in their active portal on Back/Forward to /login or /register
+  if (isAuthRoute && sessionCookie && /^[a-z0-9_]+$/.test(sessionCookie)) {
+    return NextResponse.redirect(new URL(`/${sessionCookie}`, request.url));
+  }
 
   if (!isProtected) {
     return NextResponse.next();
   }
-
-  // Retrieve institutional session cookie
-  const sessionCookie = request.cookies.get('edu360_session')?.value;
 
   // If no active session cookie exists, redirect immediately to login
   if (!sessionCookie) {
@@ -84,6 +90,8 @@ export function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
+    '/login',
+    '/register',
     '/student/:path*',
     '/junior/:path*',
     '/teacher/:path*',

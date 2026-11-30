@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { useAuth } from '@/lib/auth-context';
 import {
   Users,
   GraduationCap,
@@ -40,9 +41,11 @@ function formatINR(amount: number): string {
 }
 
 export function AdminCockpit({ onNavigateTab }: AdminCockpitProps) {
+  const { loginAs } = useAuth();
   const [pulse, setPulse] = useState<ExecutivePulseResponse | null>(null);
   const [alerts, setAlerts] = useState<TriageAlert[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // Document Viewer Modal State
@@ -78,9 +81,15 @@ export function AdminCockpit({ onNavigateTab }: AdminCockpitProps) {
 
   const loadDashboard = async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [pulseData, triageData] = await Promise.all([
-        api.getExecutivePulse().catch(() => null),
+        api.getExecutivePulse().catch((err: any) => {
+          setLoadError(err?.status === 401 || err?.status === 403
+            ? 'Admin session missing or expired (logged in as another role). Please sign in as Admin.'
+            : (err?.message || 'Unable to load live executive metrics.'));
+          return null;
+        }),
         api.getTriageAlerts().catch(() => []),
       ]);
       if (pulseData) setPulse(pulseData);
@@ -223,6 +232,19 @@ export function AdminCockpit({ onNavigateTab }: AdminCockpitProps) {
           </button>
         </div>
       </div>
+
+      {loadError && (
+        <div className="rounded-2xl border border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/40 px-4 py-3 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-3">
+          <span className="font-semibold">{loadError}</span>
+          <button
+            type="button"
+            onClick={() => loginAs('admin')}
+            className="shrink-0 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold transition-colors cursor-pointer"
+          >
+            Sign in as Admin
+          </button>
+        </div>
+      )}
 
       {/* =================================================================== */}
       {/* ZONE 2: 4 SCANNABLE KPI SUMMARY CARDS (ALL LIVE DATA)               */}

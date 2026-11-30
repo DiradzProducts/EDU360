@@ -109,19 +109,32 @@ async def register_user(req: UserRegisterRequest, db: AsyncSession = Depends(get
     )
 
 async def resolve_student_tier_details(user: User, db: AsyncSession):
-    """Helper to determine grade_tier ('k5' vs 'secondary') and student_id for student accounts."""
-    if not user or user.role != "student":
-        return "secondary", False, None
-    s_res = await db.execute(select(Student).where(Student.user_id == user.id))
-    student = s_res.scalars().first()
-    if not student:
-        s_res = await db.execute(select(Student).where(Student.name == user.name))
+    """Resolve grade_tier, is_junior_k5, student_id, class_name, and section for student/parent accounts."""
+    if not user or user.role not in ("student", "parent"):
+        return "secondary", False, None, None, None
+
+    student = None
+    if user.role == "student":
+        s_res = await db.execute(select(Student).where(Student.user_id == user.id))
         student = s_res.scalars().first()
-    
+        if not student:
+            s_res = await db.execute(select(Student).where(Student.name == user.name))
+            student = s_res.scalars().first()
+    elif user.role == "parent":
+        s_res = await db.execute(select(Student).where(Student.parent_user_id == user.id).order_by(Student.id.asc()))
+        student = s_res.scalars().first()
+        if not student and user.email:
+            s_res = await db.execute(select(Student).where(Student.guardian_email == user.email).order_by(Student.id.asc()))
+            student = s_res.scalars().first()
+
     if student:
-        tier = student.grade_tier or ("k5" if any(k in student.class_name.lower() for k in ["3", "1", "2", "4", "5", "nursery", "kg", "prep"]) else "secondary")
-        return tier, (tier == "k5"), student.id
-    return "secondary", False, None
+        cls_lower = (student.class_name or "").lower()
+        digits = "".join(ch for ch in cls_lower.split("-")[0] if ch.isdigit())
+        grade_num = int(digits) if digits else None
+        is_k5_grade = (grade_num is not None and grade_num <= 5) or any(k in cls_lower for k in ["nursery", "kg", "prep"])
+        tier = student.grade_tier or ("k5" if is_k5_grade else "secondary")
+        return tier, (tier == "k5"), student.id, student.class_name, student.section
+    return "secondary", False, None, None, None
 
 PORTAL_REDIRECTS = {
     "admin": "/admin",
@@ -151,11 +164,13 @@ async def login_user(req: UserLoginRequest, db: AsyncSession = Depends(get_db)):
     if user:
         is_valid_pwd = verify_password(req.password, user.password)
         if is_valid_pwd:
-            grade_tier, is_junior, student_id = await resolve_student_tier_details(user, db)
+            grade_tier, is_junior, student_id, class_name, section = await resolve_student_tier_details(user, db)
             user_dto = UserResponse.model_validate(user)
             user_dto.grade_tier = grade_tier
             user_dto.is_junior_k5 = is_junior
             user_dto.student_id = student_id
+            user_dto.class_name = class_name
+            user_dto.section = section
             token = create_access_token({"sub": str(user.id), "role": user.role, "name": user.name})
 
             return AuthResponse(
@@ -229,11 +244,13 @@ async def login_user(req: UserLoginRequest, db: AsyncSession = Depends(get_db)):
         if fallback_u:
             is_valid_pwd = verify_password(req.password, fallback_u.password)
             if is_valid_pwd:
-                grade_tier, is_junior, student_id = await resolve_student_tier_details(fallback_u, db)
+                grade_tier, is_junior, student_id, class_name, section = await resolve_student_tier_details(fallback_u, db)
                 user_dto = UserResponse.model_validate(fallback_u)
                 user_dto.grade_tier = grade_tier
                 user_dto.is_junior_k5 = is_junior
                 user_dto.student_id = student_id
+                user_dto.class_name = class_name
+                user_dto.section = section
                 token = create_access_token({"sub": str(fallback_u.id), "role": fallback_u.role, "name": fallback_u.name})
 
                 return AuthResponse(
@@ -257,11 +274,13 @@ async def list_demo_users(db: AsyncSession = Depends(get_db)):
     users = result.scalars().all()
     out = []
     for u in users:
-        grade_tier, is_junior, student_id = await resolve_student_tier_details(u, db)
+        grade_tier, is_junior, student_id, class_name, section = await resolve_student_tier_details(u, db)
         user_dto = UserResponse.model_validate(u)
         user_dto.grade_tier = grade_tier
         user_dto.is_junior_k5 = is_junior
         user_dto.student_id = student_id
+        user_dto.class_name = class_name
+        user_dto.section = section
         out.append(user_dto)
     return out
 
@@ -281,9 +300,11 @@ async def get_user_by_role(role: str, db: AsyncSession = Depends(get_db)):
     if not user:
         raise HTTPException(status_code=404, detail=f"No default user found for role {role}")
     
-    grade_tier, is_junior, student_id = await resolve_student_tier_details(user, db)
+    grade_tier, is_junior, student_id, class_name, section = await resolve_student_tier_details(user, db)
     user_dto = UserResponse.model_validate(user)
     user_dto.grade_tier = grade_tier
     user_dto.is_junior_k5 = is_junior
     user_dto.student_id = student_id
+    user_dto.class_name = class_name
+    user_dto.section = section
     return user_dto

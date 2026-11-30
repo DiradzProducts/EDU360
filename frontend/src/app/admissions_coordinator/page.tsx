@@ -27,6 +27,7 @@ import {
   Flame,
   Sun,
   Snowflake,
+  Zap,
   FileCheck,
   Share2,
   Check,
@@ -43,6 +44,7 @@ import { useAuth } from '@/lib/auth-context';
 import { AdmissionEnquiry } from '@/lib/types';
 import { exportToCsv } from '@/lib/export-utils';
 import { DocumentViewerModal, DocumentPreviewData } from '@/components/document-viewer-modal';
+import { FollowupQueueCard } from '@/components/admissions/followup-queue-card';
 import { ConfirmEnrollmentModal } from '@/components/admissions/confirm-enrollment-modal';
 
 type CrmFilter = 'all' | 'due_today' | 'active' | 'passive' | 'converted' | 'dropped';
@@ -92,18 +94,24 @@ export default function AdmissionsCoordinatorPage() {
   const [regEmail, setRegEmail] = useState('');
   const [regGrade, setRegGrade] = useState('Class 8');
   const [regSource, setRegSource] = useState('Website Form');
-  const [regCategory, setRegCategory] = useState<'active' | 'passive'>('active');
+  const [regCategory, setRegCategory] = useState<'active' | 'passive'>('passive');
   const [regDocReportCard, setRegDocReportCard] = useState(false);
   const [regDocBirthCert, setRegDocBirthCert] = useState(false);
   const [regDocTransferCert, setRegDocTransferCert] = useState(false);
   const [regNotes, setRegNotes] = useState('');
   const [regFollowupDate, setRegFollowupDate] = useState('');
 
-  // Log Call Modal State
-  const [callOutcome, setCallOutcome] = useState<'Connected - Positive' | 'Callback Requested' | 'Ringing / No Answer' | 'Not Interested / Drop'>('Callback Requested');
+  // Schedule Follow-up Modal State (Date + Time)
+  const [scheduleModalEnquiry, setScheduleModalEnquiry] = useState<AdmissionEnquiry | null>(null);
+  const [scheduleDate, setScheduleDate] = useState('');
+  const [scheduleTime, setScheduleTime] = useState('11:00');
+  const [scheduleNote, setScheduleNote] = useState('');
+
+  // Log Call Analysis Modal State (After clicking Done)
+  const [callOutcome, setCallOutcome] = useState<'Active' | 'Passive'>('Active');
   const [callNotes, setCallNotes] = useState('');
   const [nextCallDate, setNextCallDate] = useState('');
-  const [modalDropReason, setModalDropReason] = useState('Fee Structure High');
+  const [nextCallTime, setNextCallTime] = useState('11:00');
 
   // Convert Modal State
   const [convertSection, setConvertSection] = useState('A');
@@ -163,7 +171,7 @@ export default function AdmissionsCoordinatorPage() {
       setEnquiries(enqRes);
       
       const today = new Date().toISOString().split('T')[0];
-      const hasDueToday = enqRes.some(e => e.stage !== 'converted' && e.stage !== 'dropped' && e.next_followup_date && e.next_followup_date <= today);
+      const hasDueToday = enqRes.some(e => e.stage !== 'converted' && e.stage !== 'dropped' && e.next_followup_date && e.next_followup_date.slice(0, 10) <= today);
       if (!hasDueToday) {
         setCrmFilter('active');
       }
@@ -185,7 +193,7 @@ export default function AdmissionsCoordinatorPage() {
   const isDueToday = (enq: AdmissionEnquiry) => {
     if (enq.stage === 'converted' || enq.stage === 'dropped') return false;
     if (!enq.next_followup_date) return false;
-    return enq.next_followup_date <= todayStr;
+    return enq.next_followup_date.slice(0, 10) <= todayStr;
   };
 
   // Pipeline Metrics
@@ -224,19 +232,16 @@ export default function AdmissionsCoordinatorPage() {
     triggerToast(`Copied phone: ${phone}`);
   };
 
-  // 2. Quick Toggle Lead Temperature (Hot -> Warm -> Cold -> Hot)
+  // 2. Quick Toggle Lead Status (Passive <-> Active ONLY)
   const handleToggleTemperature = async (enq: AdmissionEnquiry, e: React.MouseEvent) => {
     e.stopPropagation();
-    const cycle: Record<'hot' | 'warm' | 'cold', 'hot' | 'warm' | 'cold'> = {
-      hot: 'warm',
-      warm: 'cold',
-      cold: 'hot'
-    };
-    const nextTemp = cycle[enq.lead_temperature || 'warm'];
+    const isPassive = enq.lead_temperature === 'cold';
+    const nextTemp: 'warm' | 'cold' = isPassive ? 'warm' : 'cold';
+    const nextLabel = nextTemp === 'cold' ? 'Passive' : 'Active';
     await api.updateEnquiryTemperature(enq.id, nextTemp);
     const updated = await api.getEnquiries();
     setEnquiries(updated);
-    triggerToast(`Priority updated to ${nextTemp.toUpperCase()} for ${enq.student_name}`);
+    triggerToast(`Status updated to ${nextLabel} for ${enq.student_name}`);
   };
 
   // 3. Quick Toggle Document Collection
@@ -320,9 +325,9 @@ export default function AdmissionsCoordinatorPage() {
 
       const rawPhone = findCol(['phone', 'mobile', 'contact', 'cell', 'tel'], is9Col ? 4 : 3) || (is9Col ? parts[4] : parts[3]) || '';
       const source = findCol(['source', 'channel', 'medium'], is9Col ? 5 : 4) || (is9Col ? parts[5] : parts[4]) || 'Website';
-      const tempRaw = (findCol(['lead_temperature', 'temp', 'priority', 'status'], is9Col ? 6 : 5) || (is9Col ? parts[6] : parts[5]) || 'warm').toLowerCase();
+      const tempRaw = (findCol(['lead_temperature', 'temp', 'priority', 'status'], is9Col ? 6 : 5) || (is9Col ? parts[6] : parts[5]) || 'passive').toLowerCase();
       const lead_temperature: 'hot' | 'warm' | 'cold' = 
-        tempRaw.includes('hot') ? 'hot' : tempRaw.includes('cold') ? 'cold' : 'warm';
+        (tempRaw.includes('active') || tempRaw.includes('hot') || tempRaw.includes('warm')) ? 'warm' : 'cold';
       const notes = findCol(['notes', 'note', 'remark', 'comment'], is9Col ? 7 : 6) || (is9Col ? parts[7] : parts[6]) || 'Bulk imported inquiry';
       
       let next_followup_date = findCol(['next_followup_date', 'followup', 'follow', 'date'], is9Col ? 8 : 7) || (is9Col ? parts[8] : parts[7]) || '';
@@ -513,6 +518,7 @@ Vihaan Iyer,Grade 7,Narayanan Iyer,n.iyer@corporate.in,+91 98401 55667,Social Me
     setRegDocReportCard(false);
     setRegDocBirthCert(false);
     setRegDocTransferCert(false);
+    setRegCategory('passive');
     
     const updated = await api.getEnquiries();
     setEnquiries(updated);
@@ -528,38 +534,60 @@ Vihaan Iyer,Grade 7,Narayanan Iyer,n.iyer@corporate.in,+91 98401 55667,Social Me
     setConvertPaymentMethod('UPI (Google Pay)');
   };
 
-  // 5. Open Call Log Modal
-  const openCallModal = (enq: AdmissionEnquiry) => {
-    setCallModalEnquiry(enq);
-    setCallOutcome('Callback Requested');
-    setCallNotes('');
-    const tmrw = new Date();
-    tmrw.setDate(tmrw.getDate() + 1);
-    setNextCallDate(tmrw.toISOString().split('T')[0]);
-    setModalDropReason('Fee Structure High');
+  // 5A. Open Schedule Follow-up Modal (Date + Time)
+  const openScheduleModal = (enq: AdmissionEnquiry) => {
+    setScheduleModalEnquiry(enq);
+    const today = new Date().toISOString().split('T')[0];
+    setScheduleDate(enq.next_followup_date ? enq.next_followup_date.slice(0, 10) : today);
+    setScheduleTime(enq.next_followup_date && enq.next_followup_date.includes(' ') ? enq.next_followup_date.split(' ')[1] : '11:00');
+    setScheduleNote('');
   };
 
-  // 6. Save Call Outcome
+  const handleScheduleFollowup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!scheduleModalEnquiry || !scheduleDate) return;
+    const scheduledDateTime = `${scheduleDate} ${scheduleTime || '11:00'}`.trim();
+    await api.scheduleFollowup(scheduleModalEnquiry.id, scheduledDateTime, scheduleNote.trim() || undefined);
+    const sName = scheduleModalEnquiry.student_name;
+    setScheduleModalEnquiry(null);
+    setScheduleNote('');
+    const updated = await api.getEnquiries();
+    setEnquiries(updated);
+    triggerToast(`Follow-up scheduled for ${sName} on ${scheduledDateTime}`);
+  };
+
+  // 5B. Open Call Analysis Modal (On clicking Done after attending call)
+  const openCallModal = (enq: AdmissionEnquiry) => {
+    setCallModalEnquiry(enq);
+    setCallOutcome(enq.lead_temperature === 'cold' ? 'Passive' : 'Active');
+    setCallNotes('');
+    setNextCallDate('');
+    setNextCallTime('11:00');
+  };
+
+  // 6. Save Call Outcome (Active / Passive + What Parent Said)
   const handleSaveCallOutcome = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!callModalEnquiry) return;
     if (!callNotes.trim()) {
-      triggerToast('Please enter what you discussed during this call.');
+      triggerToast('Please enter what the parent said during this call.');
       return;
     }
 
+    const nextDateVal = nextCallDate ? `${nextCallDate}${nextCallTime ? ` ${nextCallTime}` : ''}` : undefined;
     await api.logCallOutcome(callModalEnquiry.id, {
       outcome: callOutcome,
+      lead_temperature: callOutcome === 'Active' ? 'warm' : 'cold',
       note: callNotes.trim(),
-      next_followup_date: callOutcome === 'Callback Requested' ? nextCallDate : callOutcome === 'Ringing / No Answer' ? nextCallDate : undefined,
-      drop_reason: callOutcome === 'Not Interested / Drop' ? modalDropReason : undefined
+      next_followup_date: nextDateVal,
     });
 
+    const sName = callModalEnquiry.student_name;
     setCallModalEnquiry(null);
     setCallNotes('');
     const updated = await api.getEnquiries();
     setEnquiries(updated);
-    triggerToast(`Call outcome logged for ${callModalEnquiry.student_name}!`);
+    triggerToast(`Call analysis saved (${callOutcome}) for ${sName}!`);
   };
 
   // 7. Confirm SIS Convert
@@ -880,7 +908,7 @@ Vihaan Iyer,Grade 7,Narayanan Iyer,n.iyer@corporate.in,+91 98401 55667,Social Me
               <p className="text-[11px] opacity-80 mt-0.5">
                 {dueTodayCount > 0 
                   ? 'Connect with parents, log what they said, and either schedule the next date or convert to SIS.'
-                  : 'No pending calls in queue right now. You can check hot leads, register new inquiries, or verify documents.'}
+                  : 'No pending calls in queue right now. You can check active or passive leads, register new inquiries, or verify documents.'}
               </p>
             </div>
           </div>
@@ -898,6 +926,15 @@ Vihaan Iyer,Grade 7,Narayanan Iyer,n.iyer@corporate.in,+91 98401 55667,Social Me
           </div>
         </div>
 
+        {/* ── SEPARATE FOLLOW-UP SCHEDULE & PENDING TRACKER CARD ── */}
+        <FollowupQueueCard
+          onUpdated={async () => {
+            const updated = await api.getEnquiries();
+            setEnquiries(updated);
+            triggerToast('Follow-up outcome saved & lead status updated!');
+          }}
+        />
+
         {/* ── Search Bar & View Title ── */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
           <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200">
@@ -905,7 +942,7 @@ Vihaan Iyer,Grade 7,Narayanan Iyer,n.iyer@corporate.in,+91 98401 55667,Social Me
             <span>
               {crmFilter === 'due_today' ? "Today's Follow-up Queue"
                 : crmFilter === 'active' ? "Active Leads (Engaged / Immediate Follow-up)"
-                : crmFilter === 'passive' ? "Passive Leads (Cold / Nurturing Queue)"
+                : crmFilter === 'passive' ? "Passive Leads (Nurturing Queue)"
                 : crmFilter === 'converted' ? "Enrolled Students (SIS)"
                 : crmFilter === 'dropped' ? "Dropped / Archived Inquiries"
                 : "All Inquiries"}
@@ -1045,23 +1082,19 @@ Vihaan Iyer,Grade 7,Narayanan Iyer,n.iyer@corporate.in,+91 98401 55667,Social Me
 
                       {/* Right Badges: Temperature (Click to toggle) & Source */}
                       <div className="flex flex-col items-end gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-                        {/* 1-Click Temperature Pill */}
+                        {/* 1-Click Lead Status Pill (Active / Passive ONLY) */}
                         {enq.stage !== 'converted' && enq.stage !== 'dropped' && (
                           <button
                             onClick={(e) => handleToggleTemperature(enq, e)}
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-transform hover:scale-105 ${
-                              temp === 'hot' 
-                                ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/80 dark:text-rose-300 border border-rose-300 dark:border-rose-800'
-                                : temp === 'warm'
-                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300 dark:border-amber-800'
+                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-transform hover:scale-105 ${
+                              temp !== 'cold'
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800'
                                 : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-300 dark:border-slate-700'
                             }`}
-                            title="Click to cycle priority: Hot -> Warm -> Cold"
+                            title="Click to toggle status: Passive ↔ Active"
                           >
-                            {temp === 'hot' && <Flame className="h-3 w-3 text-rose-500 fill-rose-500" />}
-                            {temp === 'warm' && <Sun className="h-3 w-3 text-amber-500" />}
-                            {temp === 'cold' && <Snowflake className="h-3 w-3 text-slate-400" />}
-                            <span className="capitalize">{temp}</span>
+                            {temp !== 'cold' ? <Zap className="h-3 w-3 text-emerald-600" /> : <Snowflake className="h-3 w-3 text-slate-400" />}
+                            <span>{temp !== 'cold' ? 'Active' : 'Passive'}</span>
                           </button>
                         )}
 
@@ -1113,41 +1146,27 @@ Vihaan Iyer,Grade 7,Narayanan Iyer,n.iyer@corporate.in,+91 98401 55667,Social Me
                   {/* Actions Footer */}
                   <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80" onClick={(e) => e.stopPropagation()}>
                     {enq.stage !== 'converted' && enq.stage !== 'dropped' ? (
-                      <div className="flex flex-col gap-2">
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openCallModal(enq);
-                            }}
-                            className="flex-1 py-2 px-3 rounded-xl bg-[var(--primary)] hover:opacity-95 text-white shadow-sm shadow-[var(--primary)]/20 text-xs font-bold transition-all shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
-                            title="Add New Follow-Up Call & Outcome"
-                          >
-                            <PhoneCall className="h-3.5 w-3.5" />
-                            <span>Add Follow-up</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => router.push(`/admissions_coordinator/leads/${enq.id}`)}
-                            className="py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                            title="View Full Lead Dossier & Requirements"
-                          >
-                            <Eye className="h-3.5 w-3.5 text-slate-500" />
-                            <span>Details</span>
-                          </button>
-                        </div>
+                      <div className="flex items-center gap-2">
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             openConvertModal(enq);
                           }}
-                          className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-black shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                          className="flex-[8] min-w-0 py-2 px-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-black shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                           title="Single Click Enrollment - Convert Lead directly into Enrolled Student in SIS"
                         >
-                          <UserCheck className="h-3.5 w-3.5" />
-                          <span>Single Click Enrollment (SIS)</span>
+                          <UserCheck className="h-3.5 w-3.5 shrink-0" />
+                          <span className="truncate">Single Click Enrollment (SIS)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => router.push(`/admissions_coordinator/leads/${enq.id}`)}
+                          className="flex-[2] py-2 px-2 rounded-xl bg-white hover:bg-slate-50 text-slate-900 border border-slate-300 dark:bg-slate-900 dark:hover:bg-slate-800 dark:text-white dark:border-slate-700 shadow-xs text-xs font-bold transition-all flex items-center justify-center cursor-pointer"
+                          title="Inspect Lead, Schedule Follow-up & Log Call Outcome"
+                          aria-label="Inspect Lead"
+                        >
+                          <Eye className="h-4 w-4" />
                         </button>
                       </div>
                     ) : enq.stage === 'converted' ? (
@@ -1193,15 +1212,82 @@ Vihaan Iyer,Grade 7,Narayanan Iyer,n.iyer@corporate.in,+91 98401 55667,Social Me
         <Footer />
         </main>
 
-      {/* ── MODAL 1: LOG CALL OUTCOME (COMPLETE CALL) ── */}
+      {/* ── MODAL 0: SCHEDULE FOLLOW-UP (DATE + TIME) ── */}
+      {scheduleModalEnquiry && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 animate-in fade-in zoom-in-95">
+            <div className="flex items-center justify-between border-b pb-3 border-slate-100 dark:border-slate-800">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Calendar className="h-4 w-4 text-blue-600" />
+                  Schedule Follow-up Call
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Student: <b>{scheduleModalEnquiry.student_name}</b> ({scheduleModalEnquiry.target_grade}) · {scheduleModalEnquiry.parent_name}
+                </p>
+              </div>
+              <button onClick={() => setScheduleModalEnquiry(null)} className="cursor-pointer">
+                <X className="h-4 w-4 text-slate-400 hover:text-slate-600 dark:hover:text-white" />
+              </button>
+            </div>
+            <form onSubmit={handleScheduleFollowup} className="space-y-4 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Follow-up Date *</label>
+                  <input
+                    type="date"
+                    required
+                    value={scheduleDate}
+                    onChange={e => setScheduleDate(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 p-2.5 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Follow-up Time *</label>
+                  <input
+                    type="time"
+                    required
+                    value={scheduleTime}
+                    onChange={e => setScheduleTime(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 p-2.5 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1">Reminder Note (Optional)</label>
+                <input
+                  type="text"
+                  value={scheduleNote}
+                  onChange={e => setScheduleNote(e.target.value)}
+                  placeholder="e.g. Confirm fee structure & demo slot"
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 p-2.5 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                />
+              </div>
+              <p className="text-[10px] text-slate-500">
+                On the scheduled date, this lead automatically appears in <b>Today&apos;s Calling Queue 🔔</b>. Once attended, click <b>Done</b> to log call analysis.
+              </p>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <button type="button" onClick={() => setScheduleModalEnquiry(null)} className="px-4 py-2 rounded-xl text-slate-600 dark:text-slate-300 font-bold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
+                  Cancel
+                </button>
+                <button type="submit" className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold shadow-xs cursor-pointer">
+                  Schedule Call
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ── MODAL 1: CALL ANALYSIS & OUTCOME (AFTER CLICKING DONE) ── */}
       {callModalEnquiry && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
           <div className="w-full max-w-lg rounded-3xl bg-white dark:bg-slate-900 p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 animate-in fade-in zoom-in-95">
             <div className="flex items-center justify-between border-b pb-3 border-slate-100 dark:border-slate-800">
               <div>
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <PhoneCall className="h-4 w-4 text-blue-600" />
-                  Log Call Outcome &amp; Notes
+                  <PhoneCall className="h-4 w-4 text-emerald-600" />
+                  Call Analysis &amp; Outcome Sheet
                 </h3>
                 <p className="text-[11px] text-slate-500">
                   Student: <b>{callModalEnquiry.student_name}</b> ({callModalEnquiry.target_grade}) · Parent: {callModalEnquiry.parent_name} ({callModalEnquiry.phone})
@@ -1213,23 +1299,21 @@ Vihaan Iyer,Grade 7,Narayanan Iyer,n.iyer@corporate.in,+91 98401 55667,Social Me
             </div>
 
             <form onSubmit={handleSaveCallOutcome} className="space-y-4 text-xs">
-              {/* Call Result Selection */}
+              {/* Lead Classification: Active or Passive ONLY */}
               <div>
                 <label className="font-bold text-slate-700 dark:text-slate-300 block mb-1.5">
-                  How did the call go? (Call Result) *
+                  Lead Status After Call (Active / Passive) *
                 </label>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-2.5">
                   {[
-                    { id: 'Callback Requested', label: '🟡 Callback Requested', desc: 'Asked to call later' },
-                    { id: 'Connected - Positive', label: '🟢 Positive / Intrigued', desc: 'Ready for next step' },
-                    { id: 'Ringing / No Answer', label: '🟠 Ringing / No Answer', desc: 'Retry tomorrow' },
-                    { id: 'Not Interested / Drop', label: '🔴 Not Interested', desc: 'Drop this lead' }
+                    { id: 'Active', label: '⚡ Active', desc: 'Engaged / Interested in proceeding' },
+                    { id: 'Passive', label: '💤 Passive', desc: 'Not ready yet / Nurture queue' }
                   ].map(item => (
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => setCallOutcome(item.id as any)}
-                      className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                      onClick={() => setCallOutcome(item.id as 'Active' | 'Passive')}
+                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
                         callOutcome === item.id 
                           ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 ring-2 ring-blue-500/20' 
                           : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
@@ -1245,54 +1329,40 @@ Vihaan Iyer,Grade 7,Narayanan Iyer,n.iyer@corporate.in,+91 98401 55667,Social Me
               {/* Discussion Notes Input */}
               <div>
                 <label className="font-bold text-slate-700 dark:text-slate-300">
-                  What did the parent say? (Call Notes) *
+                  What did the parent say? (Call Analysis Notes) *
                 </label>
                 <textarea 
                   rows={3}
                   required
                   value={callNotes} 
                   onChange={e => setCallNotes(e.target.value)} 
-                  placeholder="e.g. Spoke with mother. She inquired about online timing & math fee discount. Asked to call back on Monday." 
+                  placeholder="e.g. Spoke with mother. She inquired about online timing & fee installment plan." 
                   className="w-full rounded-xl border border-slate-300 dark:border-slate-700 p-2.5 mt-1 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/20"
                 />
               </div>
 
-              {/* Next Call Date (if callback requested) */}
-              {(callOutcome === 'Callback Requested' || callOutcome === 'Ringing / No Answer') && (
+              {/* Optional Next Follow-up Date + Time */}
+              <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="font-bold text-slate-700 dark:text-slate-300">
-                    Next Follow-up Call Date *
-                  </label>
-                  <input 
-                    type="date" 
-                    required
-                    value={nextCallDate} 
-                    onChange={e => setNextCallDate(e.target.value)} 
-                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 p-2.5 mt-1 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                  <label className="font-bold text-slate-700 dark:text-slate-300">Next Follow-up Date (Optional)</label>
+                  <input
+                    type="date"
+                    value={nextCallDate}
+                    onChange={e => setNextCallDate(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 p-2.5 mt-1 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
                   />
-                  <p className="text-[10px] text-slate-400 mt-1">
-                    On this date, this student will appear in "Today's Calling Queue 🔔".
-                  </p>
                 </div>
-              )}
-
-              {/* Drop Reason (if Not Interested) */}
-              {callOutcome === 'Not Interested / Drop' && (
                 <div>
-                  <label className="font-bold text-slate-700 dark:text-slate-300">Reason for Dropping</label>
-                  <select 
-                    value={modalDropReason} 
-                    onChange={e => setModalDropReason(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 p-2.5 mt-1 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold"
-                  >
-                    <option value="Fee Structure High">Fee Structure High (Budget Mismatch)</option>
-                    <option value="Timing Conflict">Online Timing / Schedule Conflict</option>
-                    <option value="Joined Another School">Joined Another School / Competitor</option>
-                    <option value="Not Interested / Phone Unreachable">Not Interested / Phone Unreachable</option>
-                    <option value="Other">Other Reasons</option>
-                  </select>
+                  <label className="font-bold text-slate-700 dark:text-slate-300">Next Follow-up Time</label>
+                  <input
+                    type="time"
+                    value={nextCallTime}
+                    onChange={e => setNextCallTime(e.target.value)}
+                    disabled={!nextCallDate}
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 p-2.5 mt-1 bg-white dark:bg-slate-800 text-slate-900 dark:text-white disabled:opacity-50"
+                  />
                 </div>
-              )}
+              </div>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <button
@@ -1504,13 +1574,11 @@ Vihaan Iyer,Grade 7,Narayanan Iyer,n.iyer@corporate.in,+91 98401 55667,Social Me
                           <td className="p-2.5 font-mono text-[11px]">{row.phone}</td>
                           <td className="p-2.5">
                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                              row.lead_temperature === 'hot'
-                                ? 'bg-rose-100 text-rose-700'
-                                : row.lead_temperature === 'cold'
-                                ? 'bg-slate-100 text-slate-700'
-                                : 'bg-amber-100 text-amber-700'
+                              row.lead_temperature !== 'cold'
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : 'bg-slate-100 text-slate-700'
                             }`}>
-                              {row.lead_temperature}
+                              {row.lead_temperature !== 'cold' ? 'Active' : 'Passive'}
                             </span>
                           </td>
                           <td className="p-2.5 text-slate-500 truncate max-w-[120px]">{row.notes}</td>
@@ -1661,8 +1729,8 @@ Vihaan Iyer,Grade 7,Narayanan Iyer,n.iyer@corporate.in,+91 98401 55667,Social Me
                     onChange={e => setRegCategory(e.target.value as 'active' | 'passive')}
                     className="w-full rounded-xl border border-slate-300 dark:border-slate-700 p-2.5 mt-1 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold"
                   >
+                    <option value="passive">💤 Passive Lead (New / Nurturing)</option>
                     <option value="active">⚡ Active Lead (Engaged / Follow-up)</option>
-                    <option value="passive">💤 Passive Lead (Cold / Nurturing)</option>
                   </select>
                 </div>
               </div>

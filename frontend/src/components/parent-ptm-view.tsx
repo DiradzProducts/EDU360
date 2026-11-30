@@ -30,6 +30,7 @@ import {
   CheckSquare
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { EduVideoConferenceModal } from '@/components/livekit/edu-video-conference-modal';
 import { 
   ParentTeacherNote, 
   PTMSlot, 
@@ -216,6 +217,7 @@ export function ParentPtmView({
   // Active Sub-tab in Parent View
   const [activeSubTab, setActiveSubTab] = useState<'ptm' | 'notes'>('ptm');
   const [targetTeacher, setTargetTeacher] = useState<FacultyProfile>(homeroomTeacher);
+  const [activePtmCallSlot, setActivePtmCallSlot] = useState<PTMSlot | null>(null);
 
   // Synchronize targetTeacher when parent switches children
   useEffect(() => {
@@ -915,20 +917,15 @@ export function ParentPtmView({
                   </div>
 
                   <div className="pt-3 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
-                    {slot.meeting_url ? (
-                      <a
-                        href={slot.meeting_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="flex items-center gap-1 text-[11px] font-bold text-blue-600 hover:underline"
-                      >
-                        <Video className="h-3 w-3" />
-                        <span>Google Meet</span>
-                        <ExternalLink className="h-2.5 w-2.5" />
-                      </a>
-                    ) : (
-                      <span className="text-[10px] text-slate-400">Confirmed Session</span>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => setActivePtmCallSlot(slot)}
+                      className="flex items-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 text-[11px] font-bold shadow-2xs transition-all cursor-pointer"
+                      title="Join In-App LiveKit PTM Video Room"
+                    >
+                      <Video className="h-3 w-3" />
+                      <span>Join LiveKit PTM</span>
+                    </button>
 
                     <button
                       type="button"
@@ -1279,6 +1276,18 @@ export function ParentPtmView({
           </div>
         </div>
       )}
+
+      {/* IN-APP PTM VIDEO CONFERENCE (LIVEKIT SFU) */}
+      <EduVideoConferenceModal
+        isOpen={Boolean(activePtmCallSlot)}
+        onClose={() => setActivePtmCallSlot(null)}
+        roomName={`edu360-ptm-${activePtmCallSlot?.id || 'default'}`}
+        roomTitle={`PTM Conference • ${homeroomTeacher.name} (${activePtmCallSlot?.start_time || ''})`}
+        userName={activePtmCallSlot?.booked_parent_name || 'Parent'}
+        userRole="PARENT"
+        studentId={studentId}
+        studentContextName={studentName}
+      />
 
     </div>
   );
