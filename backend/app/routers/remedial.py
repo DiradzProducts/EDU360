@@ -7,11 +7,20 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.core.database import get_db
+from app.core.rbac import require_role
 from app.services.remedial_service import RemedialService
 from app.models.models import FocusTable, RemedialSprint, WhatsAppDispatchLog, Student
 from app.routers.notifications import create_system_notification
 
-router = APIRouter(prefix="/api/remedial", tags=["remedial"])
+router = APIRouter(
+    prefix="/api/remedial",
+    tags=["remedial"],
+    dependencies=[Depends(require_role([
+        "admin", "principal", "super_admin",
+        "academic_coordinator", "exam_coordinator",
+        "teacher", "student", "parent"
+    ]))]
+)
 
 
 class GenerateSprintRequest(BaseModel):

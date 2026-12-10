@@ -4422,7 +4422,46 @@ async def log_curriculum_lesson(item_id: int, req: LogLessonRequest, db: AsyncSe
     raise HTTPException(status_code=404, detail="Curriculum pacing item not found")
 
 @router.post("/academic/curriculum-pacing/{item_id}/intervene")
-async def create_curriculum_intervention(item_id: int):
+async def create_curriculum_intervention(item_id: int, db: AsyncSession = Depends(get_db)):
+    try:
+        p_res = await db.execute(select(CurriculumPacing).where(CurriculumPacing.id == item_id))
+        row = p_res.scalars().first()
+        if row:
+            new_task = AdminTask(
+                title=f"Curriculum Remediation: {row.class_name} {row.subject}",
+                description=f"Syllabus pacing is lagging ({row.completed_units}/{row.total_units} vs target {row.calendar_target_units}). Review lesson planner with {row.teacher_name} and schedule zero-hour catchup session.",
+                category="urgent",
+                domain="academic",
+                due_date="Tomorrow, 4:00 PM",
+                assigned_to=row.teacher_name,
+                assigned_to_role="teacher",
+                created_by_name="Prof. Rajeshwari Nair",
+                created_by_role="academic_coordinator",
+                status="Pending",
+                priority="High",
+                sla_hours=48,
+                is_auto_generated=True,
+                is_escalated=False,
+            )
+            db.add(new_task)
+            db.add(SecurityAuditLog(
+                actor_name="Academic Coordinator",
+                actor_role="academic_coordinator",
+                action_type="CURRICULUM_INTERVENTION_TASK",
+                target_entity=f"{row.class_name} {row.subject}",
+                status="VERIFIED",
+                details=f"Created urgent pacing remediation task for faculty {row.teacher_name}.",
+            ))
+            await db.commit()
+            await db.refresh(new_task)
+            return {
+                "success": True,
+                "task": {"id": new_task.id, "title": new_task.title, "status": new_task.status},
+                "message": f"Remediation task created for {row.teacher_name}",
+            }
+    except Exception as e:
+        logger.warning(f"DB intervention fallback for item {item_id}: {e}")
+
     for item in _curriculum_pacing_items:
         if item["id"] == item_id:
             new_task_id = max([t["id"] for t in _in_memory_tasks], default=0) + 1

@@ -10,7 +10,7 @@ from app.core.database import get_db
 from app.core.rbac import require_role
 from app.models.models import (
     CurriculumPacing, PTMEvent, PTMSlot, ExamSyncRequest, StaffMember, SecurityAuditLog,
-    StudentPortfolio, Student
+    StudentPortfolio, Student, ExamSchedule
 )
 from app.schemas.schemas import (
     ExamSyncCreateRequest, ExamSyncResolveRequest, ExamSyncResponse,
@@ -217,6 +217,28 @@ async def resolve_exam_sync_request(
     if req.resolution_notes:
         sync_req.resolution_notes = req.resolution_notes
     sync_req.resolved_at = datetime.datetime.utcnow()
+
+    # PRD §5.8: Atomically update matching ExamSchedule date when POSTPONE_EXAM is accepted
+    if req.status in ("action_accepted", "RESOLVED") and sync_req.proposed_resolution == "POSTPONE_EXAM":
+        base_class = sync_req.class_name.split("-")[0].strip()
+        sched_res = await db.execute(
+            select(ExamSchedule).where(
+                ExamSchedule.subject.ilike(sync_req.subject),
+                or_(
+                    ExamSchedule.class_name == sync_req.class_name,
+                    ExamSchedule.class_name == base_class,
+                ),
+            )
+        )
+        for sched in sched_res.scalars().all():
+            if req.new_exam_date:
+                sched.exam_date = req.new_exam_date
+            else:
+                try:
+                    parsed = datetime.date.fromisoformat(str(sched.exam_date)[:10])
+                    sched.exam_date = (parsed + datetime.timedelta(days=4)).isoformat()
+                except ValueError:
+                    pass
 
     await db.commit()
     await db.refresh(sync_req)

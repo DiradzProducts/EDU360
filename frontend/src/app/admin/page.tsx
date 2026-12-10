@@ -367,8 +367,16 @@ export default function AdminPage() {
   const [showIssueLeaveModal, setShowIssueLeaveModal] = useState(false);
   const [issueLeaveStaffName, setIssueLeaveStaffName] = useState('Mrs. Ananya Verma');
   const [issueLeaveCategory, setIssueLeaveCategory] = useState('On-Duty OD');
-  const [issueLeaveFromDate, setIssueLeaveFromDate] = useState(() => `Today, ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`);
-  const [issueLeaveToDate, setIssueLeaveToDate] = useState(() => `Today, ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}`);
+  const [issueLeaveFromDate, setIssueLeaveFromDate] = useState('Today');
+  const [issueLeaveToDate, setIssueLeaveToDate] = useState('Today');
+  const [todayDateLabel, setTodayDateLabel] = useState('Today');
+
+  useEffect(() => {
+    const formatted = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    setIssueLeaveFromDate(`Today, ${formatted}`);
+    setIssueLeaveToDate(`Today, ${formatted}`);
+    setTodayDateLabel(formatted);
+  }, []);
   const [issueLeavePeriods, setIssueLeavePeriods] = useState('Period 2, Period 3');
   const [issueLeaveSubstitute, setIssueLeaveSubstitute] = useState('Mrs. Neha Roy (TGT Science)');
   const [issueLeaveReason, setIssueLeaveReason] = useState('CBSE Regional Academic Seminar & Science Fair Deputation');
@@ -3523,7 +3531,7 @@ export default function AdminPage() {
                       <div className="flex items-center gap-2">
                         <span className="h-2 w-2 rounded-full bg-emerald-500" />
                         <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                          Today&apos;s Receipts Ledger ({new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })})
+                          Today&apos;s Receipts Ledger ({todayDateLabel})
                         </span>
                       </div>
                       <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1">

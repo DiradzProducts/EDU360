@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, or_, and_
 from app.core.database import get_db
 from app.core.clock import ClockProvider
-from app.models.models import Exam, ExamSubmission, Student, User, RemedialSprint, FocusTable, QuestionPaper, ExamSchedule, ReportCard, HallTicket, AbsenteeRecord, AdminTask, ExamCandidateAttempt, ProctorTelemetryLog, SecurityAuditLog, ReExamRequest, FeeDefaulter
+from app.models.models import Exam, ExamSubmission, Student, User, RemedialSprint, FocusTable, QuestionPaper, ExamSchedule, ReportCard, HallTicket, AbsenteeRecord, AdminTask, ExamCandidateAttempt, ProctorTelemetryLog, SecurityAuditLog, ReExamRequest, FeeDefaulter, CurriculumPacing
 from app.core.rbac import require_role
 from app.core.config import settings, get_current_gemini_key, get_current_gemini_model
 from app.routers.notifications import create_system_notification
@@ -959,7 +959,7 @@ async def download_question_paper_docket(
 
 
 
-@router.post("/question-papers/order")
+@router.post("/question-papers/order", dependencies=[Depends(require_role(["academic_coordinator", "exam_coordinator", "admin", "principal", "super_admin"]))])
 async def order_question_paper(
     req: OrderQuestionPaperRequest,
     db: AsyncSession = Depends(get_db)
@@ -1042,7 +1042,7 @@ async def order_question_paper(
         "paper_id": qp.id
     }
 
-@router.post("/question-papers/{paper_id}/submit-draft")
+@router.post("/question-papers/{paper_id}/submit-draft", dependencies=[Depends(require_role(["teacher", "academic_coordinator", "exam_coordinator", "admin", "principal", "super_admin"]))])
 async def submit_question_paper_draft(
     paper_id: int,
     req: SubmitQuestionPaperDraftRequest,
@@ -1101,7 +1101,7 @@ async def submit_question_paper_draft(
         "status": qp.status
     }
 
-@router.post("/question-papers/{paper_id}/review")
+@router.post("/question-papers/{paper_id}/review", dependencies=[Depends(require_role(["academic_coordinator", "exam_coordinator", "admin", "principal", "super_admin"]))])
 async def review_question_paper(
     paper_id: int,
     req: ReviewQuestionPaperRequest,
@@ -1162,7 +1162,7 @@ async def review_question_paper(
     await db.commit()
     return {"success": True, "message": msg, "status": qp.status}
 
-@router.post("/question-papers/{paper_id}/handoff")
+@router.post("/question-papers/{paper_id}/handoff", dependencies=[Depends(require_role(["academic_coordinator", "exam_coordinator", "admin", "principal", "super_admin"]))])
 async def handoff_question_paper_to_exam_cell(
     paper_id: int,
     db: AsyncSession = Depends(get_db)
@@ -1430,6 +1430,25 @@ async def list_exam_schedules(
         ))
     res = await db.execute(query.order_by(ExamSchedule.exam_date.asc(), ExamSchedule.start_time.asc(), ExamSchedule.id.asc()))
     schedules = res.scalars().all()
+
+    # Batch-load CurriculumPacing once (no N+1) to surface live pacing % on Academic Clearance
+    pacing_map: Dict[tuple, Any] = {}
+    try:
+        p_res = await db.execute(select(CurriculumPacing))
+        for p in p_res.scalars().all():
+            base_p_class = (p.class_name or "").split("-")[0].strip().lower()
+            subj_key = (p.subject or "").strip().lower()
+            pct = round((p.completed_units / p.total_units) * 100, 1) if p.total_units else 0.0
+            entry = {
+                "pacing_pct": pct,
+                "pacing_status": p.status,
+                "completed_units": p.completed_units,
+                "total_units": p.total_units,
+            }
+            pacing_map[((p.class_name or "").strip().lower(), subj_key)] = entry
+            pacing_map.setdefault((base_p_class, subj_key), entry)
+    except Exception as pe:
+        logger.warning(f"Could not attach curriculum pacing to schedules: {pe}")
     
     formatted_schedules = []
     for s in schedules:
@@ -1485,6 +1504,13 @@ async def list_exam_schedules(
             "total_marks": 100,
             "academic_clearance": s.academic_clearance,
             "academic_clearance_notes": s.academic_clearance_notes,
+            "portion_locked": getattr(s, "portion_locked", False),
+            "locked_portion_summary": getattr(s, "locked_portion_summary", None),
+            **(
+                pacing_map.get(((s.class_name or "").strip().lower(), (s.subject or "").strip().lower()))
+                or pacing_map.get(((s.class_name or "").split("-")[0].strip().lower(), (s.subject or "").strip().lower()))
+                or {}
+            ),
             "created_at": s.created_at.isoformat() if s.created_at else None
         })
 
@@ -1493,7 +1519,7 @@ async def list_exam_schedules(
         "schedules": formatted_schedules
     }
 
-@router.post("/schedules/create")
+@router.post("/schedules/create", dependencies=[Depends(require_role(["exam_coordinator", "admin", "principal", "super_admin"]))])
 async def create_exam_schedule(
     req: CreateExamScheduleRequest,
     db: AsyncSession = Depends(get_db)
@@ -1652,7 +1678,7 @@ async def create_exam_schedule(
         "exam_id": exam.id
     }
 
-@router.post("/schedules/{schedule_id}/clearance")
+@router.post("/schedules/{schedule_id}/clearance", dependencies=[Depends(require_role(["academic_coordinator", "exam_coordinator", "admin", "principal", "super_admin"]))])
 async def grant_academic_schedule_clearance(
     schedule_id: int,
     req: ExamScheduleClearanceRequest,
@@ -1667,6 +1693,9 @@ async def grant_academic_schedule_clearance(
         raise HTTPException(status_code=404, detail="Schedule record not found")
 
     sched.academic_clearance = req.academic_clearance
+    sched.portion_locked = bool(req.academic_clearance)
+    if req.academic_clearance and not getattr(sched, "locked_portion_summary", None):
+        sched.locked_portion_summary = "Full Scheduled Term Syllabus Locked"
     sched.academic_clearance_notes = req.academic_clearance_notes or (
         "Approved: No academic calendar or syllabus pacing clash detected." if req.academic_clearance else "Flagged for date adjustment."
     )
@@ -1706,7 +1735,111 @@ async def grant_academic_schedule_clearance(
     return {
         "success": True,
         "message": f"Academic clearance updated for '{sched.title}'.",
-        "academic_clearance": sched.academic_clearance
+        "academic_clearance": sched.academic_clearance,
+        "portion_locked": getattr(sched, "portion_locked", False),
+    }
+
+
+class TrimPortionRequest(BaseModel):
+    cutoff_units: int
+    total_units: Optional[int] = None
+    deferred_note: Optional[str] = None
+
+
+@router.post("/schedules/{schedule_id}/trim-portion", dependencies=[Depends(require_role(["academic_coordinator", "admin", "principal", "super_admin"]))])
+async def trim_schedule_portion_and_carry_forward(
+    schedule_id: int,
+    req: TrimPortionRequest,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Stage 2 Portion Trim & Carry Forward:
+    Locks exam portion to taught units, carries forward remaining units to next term in CurriculumPacing,
+    flags any linked QuestionPaper for revision if needed, and grants Academic Clearance.
+    """
+    res = await db.execute(select(ExamSchedule).where(ExamSchedule.id == schedule_id))
+    sched = res.scalars().first()
+    if not sched:
+        raise HTTPException(status_code=404, detail="Schedule record not found")
+
+    if req.cutoff_units < 1:
+        raise HTTPException(status_code=400, detail="cutoff_units must be at least 1")
+
+    base_class = (sched.class_name or "").split("-")[0].strip()
+    p_res = await db.execute(
+        select(CurriculumPacing).where(
+            CurriculumPacing.subject.ilike(sched.subject),
+            or_(
+                CurriculumPacing.class_name == sched.class_name,
+                CurriculumPacing.class_name == base_class,
+                CurriculumPacing.class_name.ilike(f"{base_class}%"),
+            ),
+        )
+    )
+    pacing_rows = p_res.scalars().all()
+    total_u = req.total_units or (pacing_rows[0].total_units if pacing_rows else max(req.cutoff_units + 2, 10))
+    deferred_units = list(range(req.cutoff_units + 1, total_u + 1))
+
+    summary = f"Units 1-{req.cutoff_units} Locked"
+    if deferred_units:
+        summary += f" (Units {deferred_units[0]}-{deferred_units[-1]} Carried Forward)"
+
+    sched.locked_portion_summary = summary
+    sched.portion_locked = True
+    sched.academic_clearance = True
+    sched.academic_clearance_notes = req.deferred_note or f"Portion trimmed to Units 1-{req.cutoff_units}; remaining units carried forward to next term."
+
+    for p in pacing_rows:
+        p.deferred_units_json = json.dumps({
+            "exam_schedule_id": sched.id,
+            "exam_title": sched.title,
+            "cutoff_units": req.cutoff_units,
+            "deferred_units": deferred_units,
+            "carried_forward_at": datetime.datetime.utcnow().isoformat(),
+        })
+
+    # Flag linked QuestionPaper if already uploaded so faculty excludes deferred units
+    if sched.question_paper_id:
+        qp_res = await db.execute(select(QuestionPaper).where(QuestionPaper.id == sched.question_paper_id))
+        qp = qp_res.scalars().first()
+        if qp and qp.status in ("under_review", "approved"):
+            qp.status = "revision_requested"
+            qp.revision_notes = f"Portion trimmed to Units 1-{req.cutoff_units}. Exclude Units {deferred_units} (carried forward)."
+
+    db.add(SecurityAuditLog(
+        actor_name="Prof. Rajeshwari Nair",
+        actor_role="academic_coordinator",
+        action_type="EXAM_PORTION_TRIMMED_AND_LOCKED",
+        target_entity=f"Schedule #{sched.id}: {sched.subject} ({sched.class_name})",
+        status="CLEARED",
+        details=f"{summary}. {sched.academic_clearance_notes}",
+    ))
+
+    try:
+        from app.routers.notifications import create_system_notification
+        await create_system_notification(
+            db=db,
+            recipient_user_id=8,
+            recipient_role="exam_coordinator",
+            sender_name="Prof. Rajeshwari Nair",
+            sender_role="academic_coordinator",
+            title=f"Portion Trimmed & Cleared: {sched.subject} ({sched.class_name})",
+            message=f"{summary}. Schedule cleared for {sched.exam_date}.",
+            notification_type="EXAM_CLEARANCE_UPDATE",
+            priority="HIGH",
+            action_url=f"/exam_coordinator?tab=schedules&schedId={sched.id}",
+        )
+    except Exception as ne:
+        logger.warning(f"Failed to dispatch trim-portion notification: {ne}")
+
+    await db.commit()
+    return {
+        "success": True,
+        "message": f"Portion locked ({summary}) and schedule cleared.",
+        "locked_portion_summary": summary,
+        "portion_locked": True,
+        "academic_clearance": True,
+        "deferred_units": deferred_units,
     }
 
 class BatchClassSlotItem(BaseModel):
@@ -1724,7 +1857,7 @@ class BatchClassScheduleRequest(BaseModel):
     series_name: str = "Term 1 Final Examination 2026"
     slots: List[BatchClassSlotItem]
 
-@router.post("/schedules/batch-class")
+@router.post("/schedules/batch-class", dependencies=[Depends(require_role(["exam_coordinator", "admin", "principal", "super_admin"]))])
 async def create_batch_class_schedules(
     req: BatchClassScheduleRequest,
     db: AsyncSession = Depends(get_db)
@@ -1918,7 +2051,7 @@ async def get_exam_schedule_session_status(
         "chief_invigilator_name": sched.chief_invigilator_name
     }
 
-@router.post("/schedules/{schedule_id}/commence")
+@router.post("/schedules/{schedule_id}/commence", dependencies=[Depends(require_role(["exam_coordinator", "teacher", "admin", "principal", "super_admin"]))])
 async def commence_exam_schedule_session(
     schedule_id: int,
     req: Optional[CommenceExamScheduleRequest] = None,
@@ -1984,7 +2117,7 @@ async def commence_exam_schedule_session(
         "commenced_at": now.isoformat()
     }
 
-@router.post("/schedules/{schedule_id}/conclude")
+@router.post("/schedules/{schedule_id}/conclude", dependencies=[Depends(require_role(["exam_coordinator", "teacher", "admin", "principal", "super_admin"]))])
 async def conclude_exam_schedule_session(
     schedule_id: int,
     req: Optional[ConcludeExamScheduleRequest] = None,
@@ -2123,7 +2256,7 @@ async def get_submissions_summary(
         
     return {"success": True, "summary": summary}
 
-@router.post("/{exam_id}/lock-gradebook")
+@router.post("/{exam_id}/lock-gradebook", dependencies=[Depends(require_role(["exam_coordinator", "admin", "principal", "super_admin"]))])
 async def lock_exam_gradebook(exam_id: int, db: AsyncSession = Depends(get_db)):
     res = await db.execute(select(Exam).where(Exam.id == exam_id))
     ex = res.scalars().first()
@@ -2134,7 +2267,7 @@ async def lock_exam_gradebook(exam_id: int, db: AsyncSession = Depends(get_db)):
     await db.commit()
     return {"success": True, "message": f"Gradebook for {ex.title} has been locked & sealed.", "is_locked": True}
 
-@router.post("/{exam_id}/moderate")
+@router.post("/{exam_id}/moderate", dependencies=[Depends(require_role(["exam_coordinator", "admin", "principal", "super_admin"]))])
 async def moderate_exam_gradebook(exam_id: int, db: AsyncSession = Depends(get_db)):
     res = await db.execute(select(Exam).where(Exam.id == exam_id))
     ex = res.scalars().first()
@@ -2145,7 +2278,7 @@ async def moderate_exam_gradebook(exam_id: int, db: AsyncSession = Depends(get_d
     await db.commit()
     return {"success": True, "message": f"Grade moderation approved for {ex.title}.", "is_moderated": True}
 
-@router.post("/hall-tickets/release")
+@router.post("/hall-tickets/release", dependencies=[Depends(require_role(["exam_coordinator", "admin", "principal", "super_admin"]))])
 async def release_hall_tickets(
     series_name: Optional[str] = "Term 1 Final Examination 2026",
     class_name: Optional[str] = "Class 8",
@@ -2154,6 +2287,23 @@ async def release_hall_tickets(
     """
     Releases digital hall tickets / admit cards for all students in a cleared class.
     """
+    base_class = (class_name or "").split("-")[0].strip()
+    sched_res = await db.execute(
+        select(ExamSchedule).where(
+            or_(
+                ExamSchedule.class_name == class_name,
+                ExamSchedule.class_name == base_class,
+                ExamSchedule.class_name.ilike(f"%{base_class}%"),
+            )
+        )
+    )
+    class_schedules = sched_res.scalars().all()
+    if class_schedules and not any(s.academic_clearance for s in class_schedules):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot release hall tickets for {class_name}: Academic Exam Clearance & Portion Lock is pending."
+        )
+
     std_res = await db.execute(select(Student).where(Student.class_name == class_name))
     students = std_res.scalars().all()
     count = 0
@@ -2311,7 +2461,7 @@ async def list_absentees(db: AsyncSession = Depends(get_db)):
         ]
     }
 
-@router.post("/absentees/{absentee_id}/schedule-retest")
+@router.post("/absentees/{absentee_id}/schedule-retest", dependencies=[Depends(require_role(["exam_coordinator", "admin", "principal", "super_admin"]))])
 async def schedule_absentee_retest(
     absentee_id: int,
     retest_date: Optional[str] = "2026-11-14",
@@ -2690,7 +2840,7 @@ async def list_report_cards(
         })
     return {"success": True, "report_cards": out}
 
-@router.post("/report-cards/generate-batch")
+@router.post("/report-cards/generate-batch", dependencies=[Depends(require_role(["exam_coordinator", "admin", "principal", "super_admin"]))])
 async def generate_batch_report_cards(
     req: GenerateBatchReportCardsRequest,
     db: AsyncSession = Depends(get_db)
@@ -2877,7 +3027,7 @@ async def generate_batch_report_cards(
         "cards": generated_cards
     }
 
-@router.post("/report-cards/publish-batch")
+@router.post("/report-cards/publish-batch", dependencies=[Depends(require_role(["exam_coordinator", "admin", "principal", "super_admin"]))])
 async def publish_batch_report_cards(
     req: GenerateBatchReportCardsRequest,
     db: AsyncSession = Depends(get_db)
@@ -3002,7 +3152,7 @@ async def publish_batch_report_cards(
     }
 
 
-@router.post("/report-cards/{report_card_id}/publish")
+@router.post("/report-cards/{report_card_id}/publish", dependencies=[Depends(require_role(["exam_coordinator", "admin", "principal", "super_admin"]))])
 async def publish_single_report_card(
     report_card_id: int,
     db: AsyncSession = Depends(get_db)
@@ -3201,7 +3351,7 @@ async def create_re_exam_request(
 
     return _format_re_exam(rec)
 
-@router.post("/re-exam-requests/{req_id}/review")
+@router.post("/re-exam-requests/{req_id}/review", dependencies=[Depends(require_role(["admin", "principal", "super_admin"]))])
 async def review_re_exam_request(
     req_id: int,
     review: ReExamReviewRequest,
@@ -3248,7 +3398,7 @@ async def review_re_exam_request(
         "request": _format_re_exam(rec)
     }
 
-@router.post("/re-exam-requests/{req_id}/schedule")
+@router.post("/re-exam-requests/{req_id}/schedule", dependencies=[Depends(require_role(["exam_coordinator", "admin", "principal", "super_admin"]))])
 async def schedule_re_exam_slot(
     req_id: int,
     sched: ReExamScheduleRequest,

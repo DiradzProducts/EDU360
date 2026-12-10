@@ -455,9 +455,9 @@ class AttendanceRecord(Base):
 
     id = Column(Integer, primary_key=True, index=True)
 
-    class_id = Column(Integer, ForeignKey("live_classes.id"), nullable=True)
+    class_id = Column(Integer, ForeignKey("live_classes.id"), nullable=True, index=True)
 
-    student_id = Column(Integer, ForeignKey("students.id"), nullable=False)
+    student_id = Column(Integer, ForeignKey("students.id"), nullable=False, index=True)
 
     student_name = Column(String(100), nullable=False)
 
@@ -555,7 +555,7 @@ class FocusTable(Base):
 
     id = Column(Integer, primary_key=True, index=True)
 
-    student_id = Column(Integer, ForeignKey("students.id"), nullable=False)
+    student_id = Column(Integer, ForeignKey("students.id"), nullable=False, index=True)
 
     student_name = Column(String(100), nullable=False)
 
@@ -589,11 +589,11 @@ class BacklogEvent(Base):
 
     id = Column(Integer, primary_key=True, index=True)
 
-    student_id = Column(Integer, ForeignKey("students.id"), nullable=False)
+    student_id = Column(Integer, ForeignKey("students.id"), nullable=False, index=True)
 
-    homework_id = Column(Integer, ForeignKey("homeworks.id"), nullable=False)
+    homework_id = Column(Integer, ForeignKey("homeworks.id"), nullable=False, index=True)
 
-    focus_table_id = Column(Integer, ForeignKey("focus_tables.id"), nullable=True)
+    focus_table_id = Column(Integer, ForeignKey("focus_tables.id"), nullable=True, index=True)
 
     evidence_code = Column(String(50), nullable=False)  # e.g., "#EVD-BKLOG-884"
 
@@ -1349,7 +1349,7 @@ class QuestionPaper(Base):
 
     due_date = Column(String(30), nullable=True)
 
-    created_by_teacher_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    created_by_teacher_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
 
     created_by_teacher_name = Column(String(100), nullable=True)
 
@@ -1369,7 +1369,7 @@ class ExamSchedule(Base):
 
     id = Column(Integer, primary_key=True, index=True)
 
-    exam_id = Column(Integer, ForeignKey("exams.id"), nullable=True)
+    exam_id = Column(Integer, ForeignKey("exams.id"), nullable=True, index=True)
 
     title = Column(String(150), nullable=False)
 
@@ -1399,7 +1399,7 @@ class ExamSchedule(Base):
 
     chief_invigilator_name = Column(String(100), nullable=True)
 
-    question_paper_id = Column(Integer, ForeignKey("question_papers.id"), nullable=True)
+    question_paper_id = Column(Integer, ForeignKey("question_papers.id"), nullable=True, index=True)
 
     question_paper_title = Column(String(150), nullable=True)
 
@@ -1416,6 +1416,10 @@ class ExamSchedule(Base):
     academic_clearance = Column(Boolean, default=False, index=True)
 
     academic_clearance_notes = Column(Text, nullable=True)
+
+    portion_locked = Column(Boolean, default=False)
+
+    locked_portion_summary = Column(Text, nullable=True)
 
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
@@ -1496,7 +1500,7 @@ class AbsenteeRecord(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     student_id = Column(Integer, ForeignKey("students.id"), nullable=False, index=True)
-    schedule_id = Column(Integer, ForeignKey("exam_schedules.id"), nullable=True)
+    schedule_id = Column(Integer, ForeignKey("exam_schedules.id"), nullable=True, index=True)
     subject = Column(String(50), nullable=False)
     reason = Column(String(150), default="Medical Leave")
     is_medically_excused = Column(Boolean, default=True)
@@ -2311,6 +2315,8 @@ class CurriculumPacing(Base):
     last_lesson_title = Column(String(128), nullable=True)
 
     status = Column(String(32), default="Lagging", index=True)   # "Ahead", "On Track", "Lagging", "Critical"
+
+    deferred_units_json = Column(Text, nullable=True)
 
     last_alert_dispatched_at = Column(DateTime, nullable=True)
 
