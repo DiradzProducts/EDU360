@@ -7,11 +7,20 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, or_, and_, func
 from app.core.database import get_db
+from app.core.rbac import require_role
 from app.models.models import Notification
 
 logger = logging.getLogger("edu360.notifications")
 
-router = APIRouter(prefix="/api/notifications", tags=["notifications"])
+router = APIRouter(
+    prefix="/api/notifications",
+    tags=["notifications"],
+    dependencies=[Depends(require_role([
+        "admin", "principal", "super_admin",
+        "academic_coordinator", "exam_coordinator", "accounts_coordinator", "admissions_coordinator",
+        "teacher", "student", "parent"
+    ]))]
+)
 
 class SendNotificationRequest(BaseModel):
     recipient_user_id: Optional[int] = None

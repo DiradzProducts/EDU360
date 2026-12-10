@@ -1364,6 +1364,12 @@ export interface ExamScheduleItem {
   invigilator_name?: string;
   academic_clearance: boolean;
   academic_clearance_notes?: string;
+  portion_locked?: boolean;
+  locked_portion_summary?: string;
+  pacing_pct?: number;
+  pacing_status?: string;
+  completed_units?: number;
+  total_units?: number;
   exam_mode?: string;
   duration_minutes?: number;
 }

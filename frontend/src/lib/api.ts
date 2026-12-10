@@ -11806,7 +11806,7 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
     return fetchWithFallback<ExamSyncRequestItem[]>(url, undefined, []);
   },
 
-  resolveExamSyncRequest: async (requestId: number, data: { status: string; meeting_time?: string; resolution_notes?: string }) => {
+  resolveExamSyncRequest: async (requestId: number, data: { status: string; meeting_date?: string; meeting_time?: string; new_exam_date?: string; resolution_notes?: string }) => {
     return await fetchWithFallback<{ success: boolean; message: string; request: ExamSyncRequestItem }>(`/api/academic/exam-sync/${requestId}/resolve`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -13435,6 +13435,14 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
   grantScheduleClearance: async (scheduleId: number, data: { academic_clearance: boolean; academic_clearance_notes?: string }): Promise<any> => {
 
     return await fetchWithFallback<any>(`/api/exams/schedules/${scheduleId}/clearance`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    });
+  },
+
+  trimSchedulePortion: async (scheduleId: number, data: { cutoff_units: number; total_units?: number; deferred_note?: string }): Promise<any> => {
+    return await fetchWithFallback<any>(`/api/exams/schedules/${scheduleId}/trim-portion`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data)

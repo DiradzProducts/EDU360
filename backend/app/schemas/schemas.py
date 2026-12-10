@@ -1821,10 +1821,11 @@ class ExamSyncCreateRequest(BaseModel):
 
 
 class ExamSyncResolveRequest(BaseModel):
-    status: str = "SYNC_SCHEDULED"  # SYNC_SCHEDULED, RESOLVED, REJECTED
+    status: str = "SYNC_SCHEDULED"  # SYNC_SCHEDULED, RESOLVED, REJECTED, action_accepted, meeting_scheduled
     meeting_date: Optional[str] = None
     meeting_venue: Optional[str] = None
     resolution_notes: Optional[str] = None
+    new_exam_date: Optional[str] = None
 
 
 class ExamSyncResponse(BaseModel):

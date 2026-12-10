@@ -13,11 +13,20 @@ from sqlalchemy import select
 
 from app.core.config import get_livekit_config
 from app.core.database import get_db
+from app.core.rbac import require_role
 from app.models.models import LiveClass, AttendanceRecord, Student
 from app.services.ai_analytics import evaluate_attendance_rule
 from app.routers.notifications import create_system_notification
 
-router = APIRouter(prefix="/api/livekit", tags=["livekit"])
+router = APIRouter(
+    prefix="/api/livekit",
+    tags=["livekit"],
+    dependencies=[Depends(require_role([
+        "admin", "principal", "super_admin",
+        "academic_coordinator", "exam_coordinator",
+        "teacher", "student"
+    ]))]
+)
 
 class LiveKitTokenRequest(BaseModel):
     room_name: str

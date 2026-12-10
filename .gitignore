@@ -105,3 +105,7 @@ scratch/
 
 # Temporary test upload files
 backend/uploads/
+
+# video-shotcraft generated videos & projects
+video-shotcraft/
+.agents/
