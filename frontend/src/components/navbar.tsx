@@ -15,11 +15,14 @@ import {
   AlertTriangle,
   Search,
   Palette as PaletteIcon,
-  Check
+  Check,
+  KeyRound,
+  X
 } from 'lucide-react';
 import { CommandPalette } from '@/components/command-palette';
 import { useAuth } from '@/lib/auth-context';
 import { useTheme } from '@/lib/theme-context';
+import { api } from '@/lib/api';
 
 import { NotificationCenter } from '@/components/notification-center';
 import { MarketingNavbar } from '@/components/marketing-navbar';
@@ -33,6 +36,10 @@ export function Navbar() {
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showPaletteMenu, setShowPaletteMenu] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
+  const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [pwdForm, setPwdForm] = useState({ current: '', next: '', confirm: '' });
+  const [pwdStatus, setPwdStatus] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
+  const [pwdSaving, setPwdSaving] = useState(false);
   const [mounted, setMounted] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
 
@@ -454,6 +461,20 @@ export function Navbar() {
 
                     <button
                       type="button"
+                      onClick={() => {
+                        setPwdForm({ current: '', next: '', confirm: '' });
+                        setPwdStatus(null);
+                        setShowPasswordModal(true);
+                        setShowUserMenu(false);
+                      }}
+                      className="w-full flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors text-left cursor-pointer"
+                    >
+                      <KeyRound className="h-4 w-4 text-slate-400" />
+                      <span>Change Password</span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => { setShowLogoutConfirm(true); setShowUserMenu(false); }}
                       className="w-full flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-bold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors text-left cursor-pointer"
                     >
@@ -527,6 +548,101 @@ export function Navbar() {
               </button>
             </div>
           </div>
+        </div>,
+        document.body
+      )}
+      {showPasswordModal && mounted && typeof document !== 'undefined' && createPortal(
+        <div
+          className="fixed inset-0 z-[99999] flex items-center justify-center bg-slate-950/75 backdrop-blur-md p-4"
+          onClick={() => setShowPasswordModal(false)}
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setPwdStatus(null);
+              if (pwdForm.next.length < 6) {
+                setPwdStatus({ type: 'err', msg: 'New password must be at least 6 characters.' });
+                return;
+              }
+              if (pwdForm.next !== pwdForm.confirm) {
+                setPwdStatus({ type: 'err', msg: 'New password and confirmation do not match.' });
+                return;
+              }
+              setPwdSaving(true);
+              try {
+                const res = await api.changePassword({
+                  user_id: user?.id,
+                  email: user?.email,
+                  current_password: pwdForm.current,
+                  new_password: pwdForm.next,
+                });
+                setPwdStatus({ type: 'ok', msg: res.message || 'Password updated successfully.' });
+                setPwdForm({ current: '', next: '', confirm: '' });
+              } catch (err: any) {
+                setPwdStatus({ type: 'err', msg: err?.message || 'Failed to update password.' });
+              } finally {
+                setPwdSaving(false);
+              }
+            }}
+            className="w-full max-w-md rounded-3xl bg-white dark:bg-[#0F172A] p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="h-9 w-9 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+                  <KeyRound className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-slate-900 dark:text-white">Change Account Password</h3>
+                  <p className="text-[11px] text-slate-500">{user?.email}</p>
+                </div>
+              </div>
+              <button type="button" onClick={() => setShowPasswordModal(false)} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
+                <X className="h-4 w-4 text-slate-400" />
+              </button>
+            </div>
+            {pwdStatus && (
+              <div className={`p-2.5 rounded-xl text-xs font-bold ${pwdStatus.type === 'ok' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300' : 'bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300'}`}>
+                {pwdStatus.msg}
+              </div>
+            )}
+            <div className="space-y-2.5 text-xs">
+              <input
+                type="password"
+                required
+                placeholder="Current Password"
+                value={pwdForm.current}
+                onChange={(e) => setPwdForm({ ...pwdForm, current: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2.5"
+              />
+              <input
+                type="password"
+                required
+                minLength={6}
+                placeholder="New Password (min 6 chars)"
+                value={pwdForm.next}
+                onChange={(e) => setPwdForm({ ...pwdForm, next: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2.5"
+              />
+              <input
+                type="password"
+                required
+                minLength={6}
+                placeholder="Confirm New Password"
+                value={pwdForm.confirm}
+                onChange={(e) => setPwdForm({ ...pwdForm, confirm: e.target.value })}
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2.5"
+              />
+            </div>
+            <div className="flex gap-2 pt-1">
+              <button type="button" onClick={() => setShowPasswordModal(false)} className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 py-2.5 text-xs font-bold cursor-pointer">
+                Close
+              </button>
+              <button type="submit" disabled={pwdSaving} className="flex-1 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white py-2.5 text-xs font-bold cursor-pointer disabled:opacity-60">
+                {pwdSaving ? 'Updating...' : 'Update Password'}
+              </button>
+            </div>
+          </form>
         </div>,
         document.body
       )}

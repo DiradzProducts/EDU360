@@ -74,12 +74,6 @@ export default function LoginPage() {
     }
   };
 
-  const handleQuickFill = (userVal: string) => {
-    setUsername(userVal);
-    setPassword('Password123');
-    setErrorMessage('');
-  };
-
   return (
     <div className="min-h-[calc(100vh-4rem)] flex flex-col justify-center items-center py-10 px-4 sm:px-6 lg:px-8 bg-slate-50 dark:bg-[#070b14] text-slate-900 dark:text-slate-100 transition-colors duration-200">
       
@@ -224,47 +218,6 @@ export default function LoginPage() {
               )}
             </button>
           </form>
-
-          {/* Quick Demo Credentials Assistant */}
-          <div className="mt-5 pt-4 border-t border-[#14726C]">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 flex items-center gap-1">
-                <KeyRound className="h-3 w-3 text-[#2563EB] dark:text-[#60A5FA]" />
-                Demo Credentials:
-              </span>
-              <span className="text-[10px] font-mono text-[#64748B] dark:text-[#94A3B8]">Pass: Password123</span>
-            </div>
-            <div className="grid grid-cols-4 gap-1.5">
-              <button
-                type="button"
-                onClick={() => handleQuickFill('admin')}
-                className="px-2 py-1.5 rounded-xl border border-[#14726C] bg-[#F8FAFC] hover:bg-[#F1F5F9] dark:bg-[#0B0F19] dark:hover:bg-[#1E293B] text-[11px] font-semibold text-slate-900 dark:text-white transition-colors cursor-pointer text-center"
-              >
-                Admin
-              </button>
-              <button
-                type="button"
-                onClick={() => handleQuickFill('teacher_mat')}
-                className="px-2 py-1.5 rounded-xl border border-[#14726C] bg-[#F8FAFC] hover:bg-[#F1F5F9] dark:bg-[#0B0F19] dark:hover:bg-[#1E293B] text-[11px] font-semibold text-slate-900 dark:text-white transition-colors cursor-pointer text-center"
-              >
-                Teacher
-              </button>
-              <button
-                type="button"
-                onClick={() => handleQuickFill('parent')}
-                className="px-2 py-1.5 rounded-xl border border-[#14726C] bg-[#F8FAFC] hover:bg-[#F1F5F9] dark:bg-[#0B0F19] dark:hover:bg-[#1E293B] text-[11px] font-semibold text-slate-900 dark:text-white transition-colors cursor-pointer text-center"
-              >
-                Parent
-              </button>
-              <button
-                type="button"
-                onClick={() => handleQuickFill('sr_student')}
-                className="px-2 py-1.5 rounded-xl border border-[#14726C] bg-[#F8FAFC] hover:bg-[#F1F5F9] dark:bg-[#0B0F19] dark:hover:bg-[#1E293B] text-[11px] font-semibold text-slate-900 dark:text-white transition-colors cursor-pointer text-center"
-              >
-                Student
-              </button>
-            </div>
-          </div>
 
           {/* Admissions / Institutional enrollment guidance */}
           <div className="mt-5 pt-4 border-t border-[#14726C] text-center space-y-2">

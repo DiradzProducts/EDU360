@@ -172,6 +172,18 @@ class TriageAlert(Base):
 
     resolution_note = Column(Text, nullable=True)
 
+    assigned_task_id = Column(Integer, nullable=True, index=True)
+
+    assigned_to_role = Column(String(60), nullable=True)
+
+    assigned_instruction = Column(Text, nullable=True)
+
+    source_role = Column(String(60), nullable=True)
+
+    escalation_type = Column(String(80), nullable=True)
+
+    entity_ref = Column(String(120), nullable=True)
+
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
     __table_args__ = (
@@ -737,6 +749,20 @@ class BusRoute(Base):
 
     eta_mins = Column(Integer, default=8)
 
+    route_name = Column(String(120), default="Campus Shuttle")
+
+    capacity = Column(Integer, default=50)
+
+    speed_kmh = Column(Integer, default=35)
+
+    rto_fitness_days = Column(Integer, default=120)
+
+    insurance_expiry = Column(String(30), nullable=True)
+
+    vehicle_status = Column(String(30), default="On Route")
+
+    monthly_fee = Column(Float, default=2500.0)
+
 
 
 class StudentPortfolio(Base):
@@ -1219,6 +1245,14 @@ class ExamSubmission(Base):
 
     marks_obtained = Column(Float, nullable=True)
 
+    raw_marks = Column(Float, nullable=True)
+
+    moderation_delta = Column(Float, default=0.0)
+
+    grace_marks = Column(Float, default=0.0)
+
+    moderation_reason = Column(Text, nullable=True)
+
     percentage = Column(Float, nullable=True, index=True)
 
     teacher_feedback = Column(Text, nullable=True)
@@ -1228,6 +1262,24 @@ class ExamSubmission(Base):
     graded_by_teacher_id = Column(Integer, ForeignKey("users.id"), nullable=True)
 
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class GradingModerationPolicy(Base):
+    """Admin-configured class-tier grading scales, passing thresholds, and moderation guardrails."""
+
+    __tablename__ = "grading_moderation_policies"
+
+    id = Column(Integer, primary_key=True, index=True)
+    class_group = Column(String(64), unique=True, nullable=False, index=True)
+    pass_percentage = Column(Float, default=33.0, nullable=False)
+    grading_scheme = Column(String(32), default="CBSE_A1_E", nullable=False)
+    grading_scale_json = Column(Text, nullable=True)
+    allow_grace_marks = Column(Boolean, default=True, nullable=False)
+    max_grace_per_subject = Column(Integer, default=3, nullable=False)
+    max_cohort_moderation_pct = Column(Float, default=5.0, nullable=False)
+    require_admin_approval_above_pct = Column(Float, default=5.0, nullable=False)
+    updated_by = Column(String(100), default="Administrator")
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow)
 
 
 
@@ -2145,6 +2197,8 @@ class InventoryItem(Base):
 
     condition = Column(String(32), default="Optimal")  # 'Optimal', 'Low Buffer', 'Under Service', 'Condemned'
 
+    buffer_set_by = Column(String(120), nullable=True, default="Store Lead")
+
     last_audited = Column(String(32), nullable=True)
 
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
@@ -2472,5 +2526,253 @@ class SubjectAttendanceEntry(Base):
         Index("ix_sub_att_student_code", "student_id", "subject_code"),
         Index("ix_sub_att_student_date", "student_id", "date"),
     )
+
+
+class SchoolModuleConfig(Base):
+    __tablename__ = "school_module_configs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    module_key = Column(String(60), unique=True, nullable=False, index=True)
+    label = Column(String(120), nullable=False, default="Module")
+    category = Column(String(60), default="Core")
+    description = Column(String(255), nullable=True)
+    enabled = Column(Boolean, default=True)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+
+class PostDatedCheque(Base):
+    __tablename__ = "post_dated_cheques"
+
+    id = Column(Integer, primary_key=True, index=True)
+    student_id = Column(Integer, ForeignKey("students.id", ondelete="SET NULL"), nullable=True, index=True)
+    student_name = Column(String(120), nullable=False)
+    class_name = Column(String(40), default="Class 8-A")
+    cheque_no = Column(String(60), nullable=False, index=True)
+    bank_name = Column(String(120), nullable=False)
+    cheque_date = Column(String(30), nullable=False)
+    amount = Column(Float, nullable=False)
+    status = Column(String(30), default="Pending", index=True)  # Pending, Cleared, Bounced
+    bounce_reason = Column(String(255), nullable=True)
+    bounce_fine = Column(Float, default=0.0)
+    receipt_no = Column(String(80), nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+
+class LibraryBook(Base):
+    __tablename__ = "campus_library_books"
+
+    id = Column(Integer, primary_key=True, index=True)
+    isbn = Column(String(40), unique=True, nullable=False, index=True)
+    title = Column(String(200), nullable=False)
+    author = Column(String(120), nullable=False)
+    category = Column(String(80), default="General")
+    shelf_location = Column(String(60), default="Rack A-1")
+    total_copies = Column(Integer, default=5)
+    available_copies = Column(Integer, default=5)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class LibraryLoan(Base):
+    __tablename__ = "campus_library_loans"
+
+    id = Column(Integer, primary_key=True, index=True)
+    book_id = Column(Integer, ForeignKey("campus_library_books.id", ondelete="CASCADE"), nullable=False, index=True)
+    book_title = Column(String(200), nullable=False)
+    borrower_name = Column(String(120), nullable=False)
+    borrower_role = Column(String(30), default="Student")
+    student_id = Column(Integer, ForeignKey("students.id", ondelete="SET NULL"), nullable=True)
+    issued_at = Column(DateTime, default=datetime.datetime.utcnow)
+    due_date = Column(String(30), nullable=False)
+    returned_at = Column(DateTime, nullable=True)
+    status = Column(String(30), default="Issued", index=True)  # Issued, Returned, Overdue
+    fine_amount = Column(Float, default=0.0)
+
+
+class VisitorGatePass(Base):
+    __tablename__ = "campus_visitor_passes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    visitor_name = Column(String(120), nullable=False)
+    visitor_phone = Column(String(30), nullable=False)
+    purpose = Column(String(200), nullable=False)
+    host_name = Column(String(120), default="Front Office")
+    pass_type = Column(String(40), default="Visitor")  # Visitor, Early Pickup
+    student_id = Column(Integer, ForeignKey("students.id", ondelete="SET NULL"), nullable=True)
+    badge_no = Column(String(40), nullable=False)
+    status = Column(String(30), default="Checked In", index=True)  # Checked In, Checked Out
+    checked_in_at = Column(DateTime, default=datetime.datetime.utcnow)
+    checked_out_at = Column(DateTime, nullable=True)
+
+
+class CurriculumGradeSchema(Base):
+    __tablename__ = "campus_curriculum_schemas"
+
+    id = Column(Integer, primary_key=True, index=True)
+    board_code = Column(String(30), unique=True, nullable=False, index=True)  # CBSE, ICSE, STATE, IB
+    board_name = Column(String(120), nullable=False)
+    grading_rules_json = Column(Text, nullable=False)
+    is_active = Column(Boolean, default=False)
+
+
+class StudyMaterial(Base):
+    __tablename__ = "study_materials"
+
+    id = Column(Integer, primary_key=True, index=True)
+    board_code = Column(String(30), default="CBSE")
+    class_name = Column(String(40), nullable=False, index=True)
+    section = Column(String(20), default="ALL")  # ALL or A/B/C
+    subject = Column(String(80), nullable=False, index=True)
+    unit_number = Column(Integer, default=1)
+    chapter_title = Column(String(200), nullable=False)
+    title = Column(String(200), nullable=False)
+    material_type = Column(String(40), default="CLASS_NOTES")  # CLASS_NOTES, TEXTBOOK_REF, SLIDES, WORKSHEET, VIDEO_LINK
+    file_url = Column(String(500), nullable=False)
+    description = Column(Text, nullable=True)
+    uploaded_by_name = Column(String(120), nullable=False)
+    uploaded_by_role = Column(String(40), default="teacher")
+    is_verified_by_academic = Column(Boolean, default=False, index=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class TimetableSlot(Base):
+    __tablename__ = "timetable_slots"
+
+    id = Column(Integer, primary_key=True, index=True)
+    class_name = Column(String(40), nullable=False, index=True)
+    weekday = Column(String(20), nullable=False, index=True)  # Monday..Saturday
+    period_number = Column(Integer, nullable=False)
+    period_label = Column(String(10), nullable=False)  # P1..P6
+    time_range = Column(String(40), nullable=False)
+    subject = Column(String(100), nullable=False)
+    teacher_name = Column(String(120), nullable=False, index=True)
+    room = Column(String(60), nullable=False, index=True)
+    status = Column(String(20), default="Published", index=True)  # Draft | Published
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+
+class TransportDriver(Base):
+    __tablename__ = "transport_drivers"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(120), nullable=False)
+    phone = Column(String(30), nullable=False)
+    hmv_license_no = Column(String(60), nullable=False)
+    license_expiry = Column(String(30), nullable=False)
+    psv_badge_no = Column(String(60), nullable=True)
+    police_verified = Column(Boolean, default=False)
+    pcc_ref_no = Column(String(80), nullable=True)
+    pcc_expiry = Column(String(30), nullable=True)
+    medical_fitness_expiry = Column(String(30), nullable=True)
+    id_proof_type = Column(String(40), nullable=True)
+    id_proof_no = Column(String(60), nullable=True)
+    license_doc_url = Column(Text, nullable=True)
+    pcc_doc_url = Column(Text, nullable=True)
+    medical_doc_url = Column(Text, nullable=True)
+    id_proof_doc_url = Column(Text, nullable=True)
+    attendant_name = Column(String(120), nullable=True)
+    attendant_phone = Column(String(30), nullable=True)
+    attendant_verified = Column(Boolean, default=False)
+    assigned_route_id = Column(Integer, ForeignKey("bus_routes.id", ondelete="SET NULL"), nullable=True, index=True)
+    status = Column(String(30), default="Active", index=True)  # Active | Suspended | Terminated
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class TransportChangeRequest(Base):
+    __tablename__ = "transport_change_requests"
+
+    id = Column(Integer, primary_key=True, index=True)
+    student_id = Column(Integer, ForeignKey("students.id", ondelete="CASCADE"), nullable=False, index=True)
+    student_name = Column(String(120), nullable=False)
+    current_route_id = Column(Integer, nullable=True)
+    requested_route_id = Column(Integer, ForeignKey("bus_routes.id", ondelete="SET NULL"), nullable=True)
+    boarding_address = Column(String(255), nullable=False)
+    reason = Column(Text, nullable=True)
+    status = Column(String(40), default="Pending Admin Approval", index=True)  # Pending Admin Approval | Approved | Rejected
+    admin_remarks = Column(String(255), nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class StudentKitIssue(Base):
+    __tablename__ = "student_kit_issues"
+
+    id = Column(Integer, primary_key=True, index=True)
+    student_id = Column(Integer, ForeignKey("students.id", ondelete="CASCADE"), nullable=False, index=True)
+    student_name = Column(String(120), nullable=False)
+    class_name = Column(String(40), nullable=False)
+    item_id = Column(Integer, ForeignKey("inventory_items.id", ondelete="CASCADE"), nullable=False, index=True)
+    item_name = Column(String(200), nullable=False)
+    category = Column(String(60), default="Uniform")  # Uniform | Book Kit | Stationery
+    size_or_variant = Column(String(60), default="Standard")  # S / M / L / Class 8 Set
+    quantity = Column(Integer, default=1)
+    unit_price = Column(Float, default=0.0)
+    total_amount = Column(Float, default=0.0)
+    billing_mode = Column(String(60), default="Add to Student Fee Ledger")  # Included in Fee | Add to Student Fee Ledger | Paid at Counter
+    issued_by = Column(String(120), default="Mrs. Shalini Rao (Store Lead)")
+    issued_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class StoreExpenditure(Base):
+    __tablename__ = "store_expenditures"
+
+    id = Column(Integer, primary_key=True, index=True)
+    title = Column(String(200), nullable=False)
+    category = Column(String(80), nullable=False)  # Uniforms | Books & Printing | Lab Consumables | Stationery & Sports
+    vendor_name = Column(String(150), nullable=False)
+    invoice_ref = Column(String(80), nullable=True)
+    amount = Column(Float, nullable=False)
+    notes = Column(Text, nullable=True)
+    status = Column(String(40), default="Pending Admin Approval", index=True)  # Pending Admin Approval | Approved for Settlement | Settled | Rejected
+    requested_by = Column(String(120), default="Mrs. Shalini Rao (Store Lead)")
+    approved_by = Column(String(120), nullable=True)
+    settlement_ref = Column(String(80), nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class StoreVendor(Base):
+    __tablename__ = "store_vendors"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(150), nullable=False)
+    category = Column(String(80), nullable=False, index=True)  # Uniforms | Books & Stationery | Lab Consumables | IT & AV | Sports
+    contact_person = Column(String(120), nullable=True)
+    phone = Column(String(40), nullable=True)
+    gstin = Column(String(40), nullable=True)
+    payment_terms = Column(String(60), default="Net 15 Days")
+    status = Column(String(30), default="Active")
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class TeacherEquipmentRequest(Base):
+    __tablename__ = "teacher_equipment_requests"
+
+    id = Column(Integer, primary_key=True, index=True)
+    teacher_name = Column(String(120), nullable=False)
+    department = Column(String(80), default="Science / Classroom")
+    item_id = Column(Integer, ForeignKey("inventory_items.id", ondelete="SET NULL"), nullable=True)
+    item_name = Column(String(200), nullable=False)
+    quantity = Column(Integer, default=1)
+    urgency = Column(String(30), default="Normal")  # Normal | Urgent
+    needed_by = Column(String(40), nullable=True)
+    purpose = Column(Text, nullable=True)
+    status = Column(String(40), default="Pending Store Review", index=True)  # Pending Store Review | Issued to Teacher | Escalated to Admin | Approved by Admin | Rejected
+    coordinator_notes = Column(String(255), nullable=True)
+    admin_notes = Column(String(255), nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class TeacherClassAssignment(Base):
+    """Maps each teacher to their assigned classes/subjects and whether they are the Class Teacher (Homeroom) for that section."""
+    __tablename__ = "teacher_class_assignments"
+
+    id = Column(Integer, primary_key=True, index=True)
+    teacher_user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    teacher_username = Column(String(100), nullable=False, index=True)
+    teacher_name = Column(String(120), nullable=False)
+    class_name = Column(String(40), nullable=False)   # e.g. "Class 8"
+    section = Column(String(20), nullable=False)      # e.g. "B"
+    subject_name = Column(String(80), nullable=False) # e.g. "Mathematics", "Physics"
+    is_class_teacher = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
 

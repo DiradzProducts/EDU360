@@ -12,8 +12,10 @@ const PROTECTED_ROUTES = [
   '/exam_coordinator',
   '/transport_coordinator',
   '/inventory_coordinator',
+  '/operation_coordinator',
   '/admissions_coordinator',
-  '/accounts_coordinator'
+  '/accounts_coordinator',
+  '/campus_ops'
 ];
 
 export function middleware(request: NextRequest) {
@@ -62,6 +64,7 @@ export function middleware(request: NextRequest) {
       'exam_coordinator',
       'transport_coordinator',
       'inventory_coordinator',
+      'operation_coordinator',
       'admissions_coordinator',
       'accounts_coordinator'
     ].includes(targetPortal);
@@ -72,6 +75,10 @@ export function middleware(request: NextRequest) {
       adminResponse.headers.set('Pragma', 'no-cache');
       adminResponse.headers.set('Expires', '0');
       return adminResponse;
+    }
+
+    if (targetPortal === 'campus_ops' && ['admin', 'super_admin', 'academic_coordinator', 'inventory_coordinator', 'teacher'].includes(sessionCookie)) {
+      return NextResponse.next();
     }
 
     // Redirect to the user's rightful portal (validate slug to prevent open redirect)

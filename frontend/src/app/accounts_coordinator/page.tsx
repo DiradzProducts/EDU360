@@ -58,6 +58,7 @@ import {
   FleetExpenseItem
 } from '@/lib/types';
 import { exportToCsv, printDossierReport } from '@/lib/export-utils';
+import { EscalateToAdminButton, AssignedDirectivesPanel } from '@/components/escalate-to-admin-button';
 import { 
   TodayReceiptItem, 
   getLiveTodayReceipts, 
@@ -119,6 +120,17 @@ export default function AccountsCoordinatorPage() {
   const [isLoadingLop, setIsLoadingLop] = useState(false);
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderItem[]>([]);
   const [fleetExpenses, setFleetExpenses] = useState<FleetExpenseItem[]>([]);
+  const [storeExpenses, setStoreExpenses] = useState<any[]>([]);
+  const [payablesSubTab, setPayablesSubTab] = useState<'in_campus' | 'external'>('in_campus');
+  const [inCampusFilter, setInCampusFilter] = useState<'all' | 'transport' | 'inventory'>('all');
+  const [pdcRecords, setPdcRecords] = useState<import('@/lib/types').PostDatedChequeItem[]>([]);
+  const [pdcStudents, setPdcStudents] = useState<{ id: number; name: string; class_name: string; section: string }[]>([]);
+  const [pdcStudentId, setPdcStudentId] = useState<number | undefined>(undefined);
+  const [pdcStudent, setPdcStudent] = useState('');
+  const [pdcNo, setPdcNo] = useState('');
+  const [pdcBank, setPdcBank] = useState('HDFC Bank');
+  const [pdcDate, setPdcDate] = useState('2026-12-20');
+  const [pdcAmount, setPdcAmount] = useState<number>(15000);
   const [dispatchSearchQuery, setDispatchSearchQuery] = useState('');
   const [dispatchChannelFilter, setDispatchChannelFilter] = useState<'ALL' | 'WhatsApp' | 'SMS' | 'Email'>('ALL');
   const [previewDispatchLog, setPreviewDispatchLog] = useState<any>(null);
@@ -257,7 +269,7 @@ export default function AccountsCoordinatorPage() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [statsRes, defRes, txRes, invRes, logsRes, tRes, payrollBatchesRes, poRes, fleetRes, inquiriesRes] = await Promise.all([
+      const [statsRes, defRes, txRes, invRes, logsRes, tRes, payrollBatchesRes, poRes, fleetRes, storeExpRes, inquiriesRes, pdcRes, stuRes] = await Promise.all([
         api.getFinanceStats().catch(() => null),
         api.getFeeDefaulters({ include_settled: true }),
         api.getPaymentTransactions(),
@@ -267,7 +279,10 @@ export default function AccountsCoordinatorPage() {
         api.getPayrollBatches(),
         api.getPurchaseOrders(),
         api.getFleetExpenses(),
-        api.getSalaryInquiries()
+        api.getStoreExpenditures(),
+        api.getSalaryInquiries(),
+        api.getPdcRecords(),
+        api.getCampusStudents()
       ]);
 
       if (statsRes) setStats(statsRes);
@@ -279,7 +294,10 @@ export default function AccountsCoordinatorPage() {
       setPayrollBatches(payrollBatchesRes);
       setPurchaseOrders(poRes);
       setFleetExpenses(fleetRes);
+      setStoreExpenses(Array.isArray(storeExpRes) ? storeExpRes : []);
       setSalaryInquiries(inquiriesRes);
+      setPdcRecords(pdcRes);
+      setPdcStudents(stuRes);
 
       if (payrollBatchesRes.length > 0) {
         const activeBatch = selectedBatchId 
@@ -940,7 +958,11 @@ export default function AccountsCoordinatorPage() {
   });
 
   // Filtered Transactions
+  const ONLINE_RAILS = ['upi', 'netbanking', 'net banking', 'credit card', 'debit card', 'neft', 'online', 'rtgs', 'imps'];
   const filteredTransactions = transactions.filter(tx => {
+    const methodLower = (tx.payment_method || '').toLowerCase();
+    const isOnlineRail = ONLINE_RAILS.some(r => methodLower.includes(r));
+    if (!isOnlineRail) return false;
     if (txReconcileFilter === 'pending' && tx.reconciled) return false;
     if (txReconcileFilter === 'reconciled' && !tx.reconciled) return false;
     if (txMethodFilter !== 'ALL' && tx.payment_method !== txMethodFilter) return false;
@@ -1085,7 +1107,7 @@ export default function AccountsCoordinatorPage() {
                   ? 'rose' 
                   : 'emerald' 
               },
-              { id: 'vendor_invoices', label: 'Vendor Bills & Payables', icon: Receipt, badge: `${stats.pending_vendor_invoices_count} Transfers`, badgeType: 'blue' },
+              { id: 'vendor_invoices', label: 'Payables & Settlements', icon: Receipt, badge: `${fleetExpenses.filter(f => f.status === 'Approved for Wire').length + storeExpenses.filter(e => e.status === 'Approved for Settlement').length + stats.pending_vendor_invoices_count} Ready`, badgeType: 'blue' },
               { id: 'reconciliation', label: 'Online Bank Verification', icon: RefreshCw, badge: `${stats.pending_reconciliation_count} To Verify`, badgeType: 'amber' },
               { id: 'dispatch_logs', label: 'Fee Reminders & Audit', icon: FileText }
             ].map(item => {
@@ -1171,7 +1193,7 @@ export default function AccountsCoordinatorPage() {
                 {activeTab === 'today_collections' && "Today's Live Collections & Receipts"}
                 {activeTab === 'fee_defaulters' && 'Student Fee Collections & Aging'}
                 {activeTab === 'payroll' && 'Staff Salaries & Monthly Payroll'}
-                {activeTab === 'vendor_invoices' && 'Vendor Invoices & Accounts Payable'}
+                {activeTab === 'vendor_invoices' && 'Payables & Settlements (In-Campus & External)'}
                 {activeTab === 'reconciliation' && 'Online Bank & Gateway Verification'}
                 {activeTab === 'dispatch_logs' && 'Fee Reminders & Broadcast Audit Trail'}
               </h1>
@@ -1182,6 +1204,11 @@ export default function AccountsCoordinatorPage() {
                 {/* ── TAB 0: ACCOUNTS EXECUTIVE DASHBOARD (BENTO) ── */}
         {activeTab === 'dashboard' && (
           <div className="space-y-6">
+            <AssignedDirectivesPanel
+              domain="finance"
+              roleLabel="Accounts Coordinator"
+              onToast={triggerToast}
+            />
             {/* Urgent Payroll Revision Callout if Principal requested review */}
             {payrollBatches.some(b => b.status === 'Revision Requested') && (
               <div 
@@ -2329,6 +2356,36 @@ export default function AccountsCoordinatorPage() {
 
                 <button
                   type="button"
+                  onClick={() => {
+                    const token = typeof window !== 'undefined' ? localStorage.getItem('edu360_token') : '';
+                    const base = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+                    fetch(`${base}/api/finance/export/tally-xml`, {
+                      headers: {
+                        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                        'X-User-Role': user?.role || 'accounts_coordinator',
+                      },
+                    })
+                      .then(r => r.blob())
+                      .then(blob => {
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = 'EDU360_Tally_Vouchers.xml';
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        setToastMessage('Downloaded EDU360_Tally_Vouchers.xml');
+                      })
+                      .catch(() => setToastMessage('Failed to export Tally XML'));
+                  }}
+                  className="rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 px-3 py-1.5 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  title="Download Tally-compatible XML Vouchers"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Export Tally XML</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={handleBulkReconcileClick}
                   className="rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-98 text-white px-3.5 py-1.5 text-xs font-bold transition-all shadow-sm flex items-center gap-1.5 cursor-pointer"
                   title="Reconcile all pending bank transactions with confirmation gate"
@@ -2342,6 +2399,118 @@ export default function AccountsCoordinatorPage() {
                   )}
                 </button>
               </div>
+            </div>
+
+            {/* Post-Dated Cheques (PDC) & Bounce Ledger */}
+            <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#0F172A] p-4 space-y-3 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-bold text-slate-900 dark:text-white">Post-Dated Cheques (PDC) &amp; Bounce Ledger</h3>
+                  <p className="text-[11px] text-slate-500">Track offline cheques/DDs, clear to reconciled ledger, or log cheque bounce with fine</p>
+                </div>
+                <span className="text-[11px] font-bold text-slate-500">{pdcRecords.length} Cheques Logged</span>
+              </div>
+              <form
+                onSubmit={async e => {
+                  e.preventDefault();
+                  if (!pdcStudent.trim() || !pdcNo.trim()) return;
+                  try {
+                    const created = await api.registerPdc({
+                      student_id: pdcStudentId,
+                      student_name: pdcStudent,
+                      cheque_no: pdcNo,
+                      bank_name: pdcBank,
+                      cheque_date: pdcDate,
+                      amount: pdcAmount,
+                    });
+                    setPdcRecords(prev => [created, ...prev]);
+                    setPdcStudent('');
+                    setPdcStudentId(undefined);
+                    setPdcNo('');
+                    setToastMessage(`Registered PDC #${created.cheque_no}`);
+                  } catch {
+                    setToastMessage('Failed to register PDC');
+                  }
+                }}
+                className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs"
+              >
+                <select
+                  value={pdcStudentId ?? ''}
+                  onChange={e => {
+                    const id = e.target.value ? Number(e.target.value) : undefined;
+                    setPdcStudentId(id);
+                    const st = pdcStudents.find(x => x.id === id);
+                    if (st) setPdcStudent(st.name);
+                  }}
+                  className="rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 bg-white dark:bg-slate-900"
+                >
+                  <option value="">-- Select Student --</option>
+                  {pdcStudents.map(s => (
+                    <option key={s.id} value={s.id}>{s.name} ({s.class_name}-{s.section})</option>
+                  ))}
+                </select>
+                <input type="text" required placeholder="Cheque No" value={pdcNo} onChange={e => setPdcNo(e.target.value)} className="rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 bg-white dark:bg-slate-900 font-mono" />
+                <input type="text" required placeholder="Bank Name" value={pdcBank} onChange={e => setPdcBank(e.target.value)} className="rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 bg-white dark:bg-slate-900" />
+                <input type="date" required value={pdcDate} onChange={e => setPdcDate(e.target.value)} className="rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 bg-white dark:bg-slate-900" />
+                <input type="number" required min={1} value={pdcAmount} onChange={e => setPdcAmount(Number(e.target.value))} className="rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 bg-white dark:bg-slate-900" />
+                <button type="submit" className="rounded-xl bg-blue-600 text-white font-bold px-3 py-1.5 cursor-pointer">+ Register PDC</button>
+              </form>
+              {pdcRecords.length > 0 && (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="text-[10px] uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                      <tr>
+                        <th className="py-2 pr-3">Student</th>
+                        <th className="py-2 pr-3">Cheque / Bank</th>
+                        <th className="py-2 pr-3">Date</th>
+                        <th className="py-2 pr-3">Amount</th>
+                        <th className="py-2 pr-3">Status</th>
+                        <th className="py-2 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {pdcRecords.map(p => (
+                        <tr key={p.id}>
+                          <td className="py-2 pr-3 font-semibold">{p.student_name}</td>
+                          <td className="py-2 pr-3 font-mono">{p.cheque_no} · {p.bank_name}</td>
+                          <td className="py-2 pr-3">{p.cheque_date}</td>
+                          <td className="py-2 pr-3 font-bold">₹{p.amount.toLocaleString('en-IN')}</td>
+                          <td className="py-2 pr-3">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              p.status === 'Cleared' ? 'bg-emerald-100 text-emerald-800' : p.status === 'Bounced' ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'
+                            }`}>{p.status}</span>
+                          </td>
+                          <td className="py-2 text-right space-x-1.5">
+                            {p.status === 'Pending' && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const res = await api.clearPdc(p.id);
+                                    setPdcRecords(prev => prev.map(x => x.id === p.id ? { ...x, status: 'Cleared', receipt_no: res.receipt_no } : x));
+                                    await loadData();
+                                    setToastMessage(`PDC #${p.cheque_no} cleared (${res.receipt_no})`);
+                                  }}
+                                  className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold cursor-pointer"
+                                >Clear</button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await api.bouncePdc(p.id, 'Dishonoured / Insufficient Funds', 500);
+                                    setPdcRecords(prev => prev.map(x => x.id === p.id ? { ...x, status: 'Bounced', bounce_fine: 500 } : x));
+                                    setToastMessage(`PDC #${p.cheque_no} marked Bounced (+₹500 fine)`);
+                                  }}
+                                  className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
+                                >Bounce</button>
+                              </>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
 
             <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#0F172A] overflow-hidden shadow-xs">
@@ -2446,15 +2615,184 @@ export default function AccountsCoordinatorPage() {
         )}
 
         {/* ── TAB 3: INSTITUTIONAL VENDOR INVOICES (ACCOUNTS PAYABLE) ── */}
-        {activeTab === 'vendor_invoices' && (
-          <div className="space-y-4">
+        {activeTab === 'vendor_invoices' && (() => {
+          const inCampusReadyFleet = fleetExpenses.filter(f => f.status === 'Approved for Wire');
+          const inCampusReadyStore = storeExpenses.filter(e => e.status === 'Approved for Settlement');
+          const inCampusItems = [
+            ...fleetExpenses
+              .filter(f => f.status === 'Approved for Wire' || f.status === 'Paid')
+              .map(f => ({
+                uid: `fleet-${f.id}`,
+                id: f.id,
+                source: 'transport' as const,
+                badge: 'Transport Fleet',
+                title: `${f.vehicle_no} · ${f.expense_type}`,
+                subtitle: `${f.vendor_name} · ${f.bus_route}`,
+                amount: Number(f.amount || 0),
+                isReady: f.status === 'Approved for Wire',
+                status: f.status,
+                utr: f.payment_utr,
+              })),
+            ...storeExpenses
+              .filter(e => e.status === 'Approved for Settlement' || e.status === 'Settled')
+              .map(e => ({
+                uid: `store-${e.id}`,
+                id: e.id,
+                source: 'inventory' as const,
+                badge: 'Inventory & Store',
+                title: `${e.title} · ${e.category}`,
+                subtitle: e.vendor_name,
+                amount: Number(e.amount || 0),
+                isReady: e.status === 'Approved for Settlement',
+                status: e.status,
+                utr: e.settlement_ref,
+              })),
+          ].filter(x => inCampusFilter === 'all' || x.source === inCampusFilter);
+
+          const inCampusReadyTotal = [...inCampusReadyFleet, ...inCampusReadyStore].reduce((s, x) => s + Number(x.amount || 0), 0);
+          const externalDueTotal = invoices.filter(i => i.status !== 'Paid').reduce((s, i) => s + Number(i.amount || 0), 0);
+          const settledTotal = [
+            ...fleetExpenses.filter(f => f.status === 'Paid'),
+            ...storeExpenses.filter(e => e.status === 'Settled'),
+            ...invoices.filter(i => i.status === 'Paid'),
+          ].reduce((s, x) => s + Number(x.amount || 0), 0);
+
+          return (
+          <div className="space-y-5">
+            {/* Top Summary Strip */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                <div className="text-[11px] font-bold uppercase text-slate-400">In-Campus Ready to Settle</div>
+                <div className="text-2xl font-black text-amber-600 mt-1">₹{inCampusReadyTotal.toLocaleString('en-IN')}</div>
+                <div className="text-[11px] text-slate-500 mt-0.5">{inCampusReadyFleet.length} Transport · {inCampusReadyStore.length} Inventory</div>
+              </div>
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                <div className="text-[11px] font-bold uppercase text-slate-400">External Vendor Bills Due</div>
+                <div className="text-2xl font-black text-blue-600 mt-1">₹{externalDueTotal.toLocaleString('en-IN')}</div>
+                <div className="text-[11px] text-slate-500 mt-0.5">{invoices.filter(i => i.status !== 'Paid').length} Open Vendor Invoices</div>
+              </div>
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                <div className="text-[11px] font-bold uppercase text-slate-400">Total Settled</div>
+                <div className="text-2xl font-black text-emerald-600 mt-1">₹{settledTotal.toLocaleString('en-IN')}</div>
+                <div className="text-[11px] text-slate-500 mt-0.5">Verified UTR Disbursements</div>
+              </div>
+            </div>
+
+            {/* 2-Tab Segmented Switcher */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div className="inline-flex p-1 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setPayablesSubTab('in_campus')}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    payablesSubTab === 'in_campus'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                  }`}
+                >
+                  In-Campus Operations ({inCampusReadyFleet.length + inCampusReadyStore.length} Ready)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPayablesSubTab('external')}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    payablesSubTab === 'external'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                  }`}
+                >
+                  External Vendors &amp; Events ({invoices.length})
+                </button>
+              </div>
+
+              {payablesSubTab === 'in_campus' && (
+                <div className="flex items-center gap-1.5">
+                  {(['all', 'transport', 'inventory'] as const).map(f => (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => setInCampusFilter(f)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-all ${
+                        inCampusFilter === f
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {f === 'all' ? 'All Departments' : f === 'transport' ? 'Transport Fleet' : 'Inventory & Store'}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* SUB-TAB 1: IN-CAMPUS OPERATIONS */}
+            {payablesSubTab === 'in_campus' && (
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800">
+                {inCampusItems.length === 0 ? (
+                  <div className="p-10 text-center text-xs text-slate-400">
+                    No Admin-approved Transport or Inventory claims ready for settlement.
+                  </div>
+                ) : inCampusItems.map(entry => (
+                  <div key={entry.uid} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/50 dark:hover:bg-slate-800/30">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                          entry.source === 'transport' ? 'bg-amber-100 text-amber-800' : 'bg-teal-100 text-teal-800'
+                        }`}>
+                          {entry.badge}
+                        </span>
+                        <span className="text-sm font-black text-slate-900 dark:text-white">{entry.title}</span>
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        {entry.subtitle} {entry.utr ? `· UTR: ${entry.utr}` : ''}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <div className="text-right">
+                        <div className="text-sm font-black text-slate-900 dark:text-white">₹{entry.amount.toLocaleString('en-IN')}</div>
+                        <div className="text-[10px] font-bold text-slate-400">{entry.status}</div>
+                      </div>
+                      {entry.isReady ? (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (entry.source === 'transport') {
+                              const utr = `UTR-FL-${Date.now().toString().slice(-6)}`;
+                              await api.settleFleetExpense(entry.id, { payment_utr: utr });
+                              setFleetExpenses(prev => prev.map(f => f.id === entry.id ? { ...f, status: 'Paid', payment_utr: utr } : f));
+                              triggerToast(`Settled Transport claim ₹${entry.amount.toLocaleString('en-IN')} (${utr}) ✓`);
+                            } else {
+                              const ref = `UTR-INV-${Date.now().toString().slice(-6)}`;
+                              await api.settleStoreExpenditure(entry.id, ref);
+                              setStoreExpenses(prev => prev.map(x => x.id === entry.id ? { ...x, status: 'Settled', settlement_ref: ref } : x));
+                              triggerToast(`Settled Inventory claim ₹${entry.amount.toLocaleString('en-IN')} (${ref}) ✓`);
+                            }
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                        >
+                          Settle Wire (UTR)
+                        </button>
+                      ) : (
+                        <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">
+                          Settled ✓
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* SUB-TAB 2: EXTERNAL VENDORS & EVENTS */}
+            {payablesSubTab === 'external' && (
+            <>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Institutional Vendor Invoices &amp; Accounts Payable
+                  External Vendor &amp; Event Payables
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Manage institutional expenditures: Cloud server hosting, LMS licenses, virtual science lab subscriptions, and platform infrastructure.
+                  Third-party event rentals, catering, cloud/LMS subscriptions, and facility contractors.
                 </p>
               </div>
 
@@ -2492,6 +2830,37 @@ export default function AccountsCoordinatorPage() {
                 </button>
               </div>
             </div>
+
+            {/* Admin-Approved Purchase Requirements Ready for PO Issuance */}
+            {purchaseOrders.some(p => p.status === 'Admin Approved') && (
+              <div className="rounded-2xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/50 dark:bg-indigo-950/20 p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-900 dark:text-white">Admin-Approved Requirements Ready for PO Issuance</h3>
+                    <p className="text-[11px] text-slate-500">Approved by Principal/Admin — issue official PO to vendor to track expense &amp; GRN</p>
+                  </div>
+                </div>
+                <div className="space-y-2 text-xs">
+                  {purchaseOrders.filter(p => p.status === 'Admin Approved').map(po => (
+                    <div key={po.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3">
+                      <div>
+                        <div className="font-bold">{po.po_number} · {po.department} · {po.vendor_name}</div>
+                        <div className="text-[11px] text-slate-500">Amount: ₹{po.total_amount?.toLocaleString('en-IN')} · {po.notes}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const updated = await api.issueApprovedPurchaseOrder(po.id);
+                          setPurchaseOrders(prev => prev.map(x => (x.id === po.id ? updated : x)));
+                          setToastMessage(`Issued official PO ${po.po_number} to ${po.vendor_name}`);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold cursor-pointer"
+                      >Issue PO to Vendor</button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="space-y-3">
               {filteredInvoices.length === 0 ? (
@@ -2593,8 +2962,11 @@ export default function AccountsCoordinatorPage() {
                 ))
               )}
             </div>
+            </>
+            )}
           </div>
-        )}
+          );
+        })()}
 
         {/* ── TAB 5: BROADCAST AUDIT TRAIL ── */}
         {activeTab === 'dispatch_logs' && (
@@ -3514,7 +3886,20 @@ export default function AccountsCoordinatorPage() {
               </div>
 
               {/* Action Buttons */}
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <EscalateToAdminButton
+                  roleLabel="Accounts Coordinator"
+                  senderName={user?.name || 'Mr. Arvind Krishnan'}
+                  defaultTitle={`Fee Defaulter Escalation: ${waiverModalDefaulter.student_name} (₹${waiverModalDefaulter.amount_due.toLocaleString('en-IN')})`}
+                  onToast={triggerToast}
+                  compact
+                  quickPresets={[
+                    '60+ Days Fee Defaulter — TC Hold Approval',
+                    'Principal Fee Waiver / Installment Approval',
+                    'Disputed Bank UTR / Payment Reconciliation',
+                  ]}
+                />
+                <div className="flex items-center gap-2">
                 <button 
                   type="button" 
                   onClick={() => setWaiverModalDefaulter(null)}
@@ -3529,6 +3914,7 @@ export default function AccountsCoordinatorPage() {
                 >
                   {isApplyingWaiver ? 'Authorizing Concession...' : 'Authorize Concession'}
                 </button>
+                </div>
               </div>
             </form>
           </div>

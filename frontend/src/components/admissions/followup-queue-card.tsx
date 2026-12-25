@@ -198,9 +198,13 @@ export function FollowupQueueCard({
                       {isPending ? <AlertCircle className="h-3 w-3" /> : isCompleted ? <CheckCircle2 className="h-3 w-3" /> : <Calendar className="h-3 w-3" />}
                       <span>
                         {isPending
-                          ? item.minutes_overdue > 0
-                            ? `Pending (${item.minutes_overdue}m overdue)`
-                            : 'Pending'
+                          ? item.minutes_overdue >= 1440
+                            ? `Pending (${Math.floor(item.minutes_overdue / 1440)}d overdue)`
+                            : item.minutes_overdue >= 60
+                              ? `Pending (${Math.floor(item.minutes_overdue / 60)}h overdue)`
+                              : item.minutes_overdue > 0
+                                ? `Pending (${item.minutes_overdue}m overdue)`
+                                : 'Pending'
                           : item.status}
                       </span>
                     </span>

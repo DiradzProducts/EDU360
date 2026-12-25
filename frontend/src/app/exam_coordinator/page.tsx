@@ -88,7 +88,8 @@ import {
 import { Footer } from '@/components/footer';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
-import { AdminTask, QuestionPaperItem, ExamScheduleItem, ReportCardItem, ReExamRequestItem, StaffMemberItem, ExamSyncRequestItem } from '@/lib/types';
+import { EscalateToAdminButton, AssignedDirectivesPanel } from '@/components/escalate-to-admin-button';
+import { AdminTask, QuestionPaperItem, ExamScheduleItem, ReportCardItem, ReExamRequestItem, StaffMemberItem, ExamSyncRequestItem, ModerationAnalyticsResponse } from '@/lib/types';
 
 import { exportToCsv, printDossierReport, downloadMarksMemoFile } from '@/lib/export-utils';
 
@@ -889,6 +890,75 @@ export default function ExamCoordinatorPage() {
       triggerToast('Marks ledger signed, cryptographically hashed & gradebook locked.');
     } catch (e: any) {
       triggerToast(e?.message || 'Failed to verify & lock gradebook on server.');
+    }
+  };
+
+  // Interactive Policy-Guardrailed Grade Moderation State
+  const [modModalOpen, setModModalOpen] = useState(false);
+  const [modAnalytics, setModAnalytics] = useState<ModerationAnalyticsResponse | null>(null);
+  const [modLoading, setModLoading] = useState(false);
+  const [modMode, setModMode] = useState<'COHORT_BONUS' | 'COHORT_SCALE_PCT' | 'GRACE_BORDERLINE'>('COHORT_BONUS');
+  const [modValue, setModValue] = useState<number>(2);
+  const [modReason, setModReason] = useState('Ambiguous question adjustment / evaluator normalization');
+  const [modPreview, setModPreview] = useState<any | null>(null);
+  const [modSubmitting, setModSubmitting] = useState(false);
+
+  const handleOpenModerationModal = async (examId: number) => {
+    setModModalOpen(true);
+    setModLoading(true);
+    setModPreview(null);
+    try {
+      const res = await api.getModerationAnalytics(examId);
+      setModAnalytics(res);
+    } catch (e: any) {
+      triggerToast(e?.message || 'Failed to load moderation analytics');
+      setModModalOpen(false);
+    } finally {
+      setModLoading(false);
+    }
+  };
+
+  const handlePreviewModeration = async () => {
+    if (!modAnalytics) return;
+    setModSubmitting(true);
+    try {
+      const res = await api.applyExamModeration(modAnalytics.exam.id, {
+        mode: modMode,
+        value: Number(modValue),
+        reason: modReason.trim() || 'Policy moderation',
+        preview_only: true,
+      });
+      setModPreview(res);
+    } catch (e: any) {
+      triggerToast(e?.message || 'Preview failed');
+    } finally {
+      setModSubmitting(false);
+    }
+  };
+
+  const handleApplyModeration = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!modAnalytics) return;
+    setModSubmitting(true);
+    try {
+      const res = await api.applyExamModeration(modAnalytics.exam.id, {
+        mode: modMode,
+        value: Number(modValue),
+        reason: modReason.trim() || 'Policy moderation',
+        preview_only: false,
+      });
+      triggerToast(res.message || 'Moderation updated');
+      if (res.success) {
+        const refreshed = await api.getModerationAnalytics(modAnalytics.exam.id);
+        setModAnalytics(refreshed);
+        setModPreview(null);
+        const summaryRes = await api.getExamSubmissionsSummary();
+        if (Array.isArray(summaryRes)) setSubmissionsSummary(summaryRes);
+      }
+    } catch (e: any) {
+      triggerToast(e?.message || 'Failed to apply moderation');
+    } finally {
+      setModSubmitting(false);
     }
   };
 
@@ -1748,24 +1818,6 @@ export default function ExamCoordinatorPage() {
 
             <div className="flex items-center gap-2">
 
-              {activeTab === 'schedules' && (
-
-                <button
-
-                  onClick={() => setShowBatchModal(true)}
-
-                  className="flex items-center gap-1.5 rounded-xl bg-[var(--primary)] hover:opacity-95 text-white shadow-sm shadow-[var(--primary)]/20 px-3.5 py-2 text-xs font-bold transition-all shadow-sm cursor-pointer"
-
-                >
-
-                  <Plus className="h-3.5 w-3.5" />
-
-                  <span>Schedule Exams for Class</span>
-
-                </button>
-
-              )}
-
               {activeTab === 'tasks' && (
 
                 <button
@@ -1805,6 +1857,12 @@ export default function ExamCoordinatorPage() {
             </div>
 
           </div>
+
+          <AssignedDirectivesPanel
+            domain="exam"
+            roleLabel="Exam Coordinator"
+            onToast={triggerToast}
+          />
 
 
 
@@ -2852,133 +2910,6 @@ export default function ExamCoordinatorPage() {
                 })}
 
               </div>
-
-              {/* MALPRACTICE AUDIT & POST-EXAM PROCTORING DOSSIER DESK */}
-              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5">
-                    <div className="h-8 w-8 rounded-xl bg-indigo-100 dark:bg-indigo-950 text-indigo-600 flex items-center justify-center font-bold">
-                      <ShieldCheck className="h-4 w-4" />
-                    </div>
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                        Post-Exam Malpractice Audit &amp; Candidate Credibility Ledgers
-                      </h3>
-                      <p className="text-xs text-slate-500">
-                        Official examination cell review: verify AI infraction timeline, strikes, tab switches, and sign off marks penalties or disqualification before sealing
-                      </p>
-                    </div>
-                  </div>
-                  <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                    Audit Verification Active
-                  </span>
-                </div>
-
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-500 uppercase tracking-wider text-[10px] font-bold">
-                        <th className="py-2.5 px-3">Candidate</th>
-                        <th className="py-2.5 px-3">Exam / Grade</th>
-                        <th className="py-2.5 px-3">Credibility Index</th>
-                        <th className="py-2.5 px-3">Infractions</th>
-                        <th className="py-2.5 px-3">Strikes</th>
-                        <th className="py-2.5 px-3">Status</th>
-                        <th className="py-2.5 px-3 text-right">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 font-medium">
-                      <tr className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                        <td className="py-3 px-3">
-                          <div className="font-bold text-slate-900 dark:text-white">Aarav Patel</div>
-                          <span className="text-[10px] text-slate-400">Roll #01 &bull; ID #101</span>
-                        </td>
-                        <td className="py-3 px-3">
-                          <div className="text-slate-800 dark:text-slate-200 font-semibold">Mathematics</div>
-                          <span className="text-[10px] text-slate-400">Class 10-A &bull; CBT</span>
-                        </td>
-                        <td className="py-3 px-3">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-black text-rose-600 dark:text-rose-400 text-sm">12.0%</span>
-                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300">
-                              High Risk
-                            </span>
-                          </div>
-                        </td>
-                        <td className="py-3 px-3">
-                          <div className="text-slate-700 dark:text-slate-300">12 Infractions</div>
-                          <span className="text-[10px] text-rose-500 font-bold">Phone Detected, Multiple Faces</span>
-                        </td>
-                        <td className="py-3 px-3">
-                          <span className="font-black text-rose-600">3 / 3 Strikes</span>
-                        </td>
-                        <td className="py-3 px-3">
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300">
-                            Disqualified
-                          </span>
-                        </td>
-                        <td className="py-3 px-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDossierCandidateId(1);
-                              setShowDossierModal(true);
-                            }}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 text-xs font-bold transition-all cursor-pointer shadow-2xs"
-                          >
-                            <ShieldCheck className="h-3.5 w-3.5" />
-                            <span>Audit Dossier</span>
-                          </button>
-                        </td>
-                      </tr>
-                      <tr className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                        <td className="py-3 px-3">
-                          <div className="font-bold text-slate-900 dark:text-white">Ananya Sharma</div>
-                          <span className="text-[10px] text-slate-400">Roll #04 &bull; ID #102</span>
-                        </td>
-                        <td className="py-3 px-3">
-                          <div className="text-slate-800 dark:text-slate-200 font-semibold">Mathematics</div>
-                          <span className="text-[10px] text-slate-400">Class 10-A &bull; CBT</span>
-                        </td>
-                        <td className="py-3 px-3">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-black text-emerald-600 dark:text-emerald-400 text-sm">98.4%</span>
-                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                              Clean
-                            </span>
-                          </div>
-                        </td>
-                        <td className="py-3 px-3">
-                          <div className="text-slate-700 dark:text-slate-300">0 Infractions</div>
-                          <span className="text-[10px] text-emerald-500 font-bold">Flawless Session</span>
-                        </td>
-                        <td className="py-3 px-3">
-                          <span className="font-bold text-slate-500">0 / 3 Strikes</span>
-                        </td>
-                        <td className="py-3 px-3">
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                            Verified Clean
-                          </span>
-                        </td>
-                        <td className="py-3 px-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDossierCandidateId(2);
-                              setShowDossierModal(true);
-                            }}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 text-xs font-bold transition-all cursor-pointer shadow-2xs"
-                          >
-                            <ShieldCheck className="h-3.5 w-3.5" />
-                            <span>Audit Dossier</span>
-                          </button>
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
 
             </div>
 
@@ -4199,7 +4130,14 @@ export default function ExamCoordinatorPage() {
 
 
 
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+
+                          <button
+                            onClick={() => handleOpenModerationModal(item.exam_id)}
+                            className="px-3 py-1.5 rounded-xl border border-violet-300 bg-violet-50 text-violet-800 hover:bg-violet-100 dark:bg-violet-950/40 dark:text-violet-300 dark:border-violet-800 text-xs font-bold cursor-pointer"
+                          >
+                            Moderate Marks &amp; Grace
+                          </button>
 
                           {item.missing_count > 0 && (
 
@@ -6956,6 +6894,198 @@ export default function ExamCoordinatorPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ── POLICY-GUARDRAILED GRADE MODERATION & NORMALIZATION MODAL ── */}
+      {modModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-3xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Grade Moderation &amp; Grace Marks Console
+                </h3>
+                {modAnalytics && (
+                  <p className="text-[11px] text-slate-500">
+                    {modAnalytics.exam.class_name} · {modAnalytics.exam.subject} ({modAnalytics.exam.title})
+                  </p>
+                )}
+              </div>
+              <button
+                onClick={() => setModModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-white text-lg p-1 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            {modLoading || !modAnalytics ? (
+              <div className="py-10 text-center text-xs text-slate-500">Loading score distribution &amp; Admin policy...</div>
+            ) : (
+              <div className="space-y-4 text-xs">
+                {/* Admin Policy Guardrails Banner */}
+                <div className="rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-900/50 p-3 flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-indigo-900 dark:text-indigo-200">
+                    Active Policy ({modAnalytics.policy.class_group}): Pass ≥ {modAnalytics.policy.pass_percentage}% ({modAnalytics.stats.pass_marks}/{modAnalytics.exam.total_marks})
+                  </span>
+                  <span className="text-[11px] text-indigo-700 dark:text-indigo-300 font-semibold">
+                    Max Grace: {modAnalytics.policy.allow_grace_marks ? `${modAnalytics.policy.max_grace_per_subject} marks` : 'Disabled'} · Moderation Cap: ±{modAnalytics.policy.max_cohort_moderation_pct}%
+                  </span>
+                </div>
+
+                {/* Live Distribution KPIs */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    <div className="text-[10px] uppercase font-bold text-slate-400">Mean / Median</div>
+                    <div className="text-sm font-black text-slate-900 dark:text-white mt-0.5">{modAnalytics.stats.mean_pct}% / {modAnalytics.stats.median_pct}%</div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    <div className="text-[10px] uppercase font-bold text-slate-400">Pass Rate</div>
+                    <div className="text-sm font-black text-emerald-600 mt-0.5">{modAnalytics.stats.pass_rate_pct}%</div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    <div className="text-[10px] uppercase font-bold text-slate-400">Borderline (Grace Eligible)</div>
+                    <div className="text-sm font-black text-amber-600 mt-0.5">{modAnalytics.borderline_students.length} Students</div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    <div className="text-[10px] uppercase font-bold text-slate-400">Distinction (75%+)</div>
+                    <div className="text-sm font-black text-violet-600 mt-0.5">{modAnalytics.stats.buckets.distinction} / {modAnalytics.stats.graded_count}</div>
+                  </div>
+                </div>
+
+                {/* Apply Moderation Form */}
+                {!modAnalytics.exam.is_locked && (
+                  <form onSubmit={handleApplyModeration} className="rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/50 dark:bg-slate-900/40">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Moderation Mode</label>
+                        <select
+                          value={modMode}
+                          onChange={e => { setModMode(e.target.value as any); setModPreview(null); }}
+                          className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2 font-bold"
+                        >
+                          <option value="COHORT_BONUS">Cohort Bonus (+Marks to All)</option>
+                          <option value="COHORT_SCALE_PCT">Cohort Scaling (+% Boost)</option>
+                          <option value="GRACE_BORDERLINE">Grace Marks (Borderline Pass Only)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                          {modMode === 'COHORT_SCALE_PCT' ? 'Boost (%)' : 'Marks'}
+                        </label>
+                        <input
+                          type="number"
+                          min={0.5}
+                          step={0.5}
+                          value={modValue}
+                          onChange={e => { setModValue(Number(e.target.value)); setModPreview(null); }}
+                          className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2 font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Audit Reason</label>
+                        <input
+                          type="text"
+                          value={modReason}
+                          onChange={e => setModReason(e.target.value)}
+                          className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2"
+                        />
+                      </div>
+                    </div>
+
+                    {modPreview && (
+                      <div className={`p-3 rounded-xl border text-xs font-bold flex flex-wrap items-center justify-between gap-2 ${
+                        modPreview.requires_admin_approval
+                          ? 'bg-amber-50 border-amber-300 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200'
+                          : 'bg-emerald-50 border-emerald-300 text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200'
+                      }`}>
+                        <span>
+                          Preview ({modPreview.affected_count} affected): Avg {modPreview.before_avg_pct}% → {modPreview.after_avg_pct}% | Pass Rate {modPreview.before_pass_rate}% → {modPreview.after_pass_rate}%
+                        </span>
+                        {modPreview.requires_admin_approval && (
+                          <span className="text-[11px] uppercase">⚠️ Exceeds Cap — Will Escalate to Principal</span>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <EscalateToAdminButton
+                        roleLabel="Exam Coordinator"
+                        senderName={user?.name || 'Dr. Hemanth Sen'}
+                        defaultTitle="Exam Moderation / Grace Policy Exception"
+                        onToast={triggerToast}
+                        compact
+                        quickPresets={[
+                          'Grade Moderation / Grace Marks policy exception',
+                          'Evaluation bundle / Marks submission 48h+ delay',
+                        ]}
+                      />
+                      <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handlePreviewModeration}
+                        disabled={modSubmitting}
+                        className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 font-bold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Preview Impact
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={modSubmitting}
+                        className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white font-bold cursor-pointer"
+                      >
+                        {modSubmitting ? 'Applying...' : 'Apply & Record Audit'}
+                      </button>
+                      </div>
+                    </div>
+                  </form>
+                )}
+
+                {/* Student Raw vs Final Marks Table */}
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-[10px] font-bold uppercase text-slate-500">
+                      <tr>
+                        <th className="p-2.5">Roll</th>
+                        <th className="p-2.5">Student</th>
+                        <th className="p-2.5">Raw Marks</th>
+                        <th className="p-2.5">Mod / Grace</th>
+                        <th className="p-2.5">Final</th>
+                        <th className="p-2.5">Result</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {modAnalytics.students.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="p-4 text-center text-slate-400 italic">No graded submissions yet.</td>
+                        </tr>
+                      ) : modAnalytics.students.map(st => (
+                        <tr key={st.submission_id}>
+                          <td className="p-2.5 font-mono text-slate-500">{st.roll_no}</td>
+                          <td className="p-2.5 font-bold text-slate-900 dark:text-white">{st.name}</td>
+                          <td className="p-2.5 font-mono">{st.raw_marks}</td>
+                          <td className="p-2.5 font-mono text-violet-600">
+                            {st.moderation_delta > 0 ? `+${st.moderation_delta}M ` : ''}
+                            {st.grace_marks > 0 ? `+${st.grace_marks}G` : ''}
+                            {st.moderation_delta === 0 && st.grace_marks === 0 ? '—' : ''}
+                          </td>
+                          <td className="p-2.5 font-bold">{st.final_marks} ({st.percentage}%)</td>
+                          <td className="p-2.5">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              st.is_passing ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                            }`}>
+                              {st.is_passing ? 'PASS' : 'REMEDIAL'}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

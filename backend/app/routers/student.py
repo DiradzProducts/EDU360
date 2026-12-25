@@ -525,17 +525,161 @@ async def update_student_secondary_profile(
         "secondary_details": current_data
     }
 
-# --- Calendar & School Events Sync ---
+# --- Calendar & School Events Sync (Indian National Holidays + Admin Events Only) ---
+INDIAN_NATIONAL_HOLIDAYS = {
+    # 2026 Indian Gazetted National Holidays (No state-wise regional holidays)
+    "2026-01-26": "Republic Day",
+    "2026-03-04": "Holi",
+    "2026-03-21": "Id-ul-Fitr (Eid)",
+    "2026-03-27": "Ram Navami",
+    "2026-03-31": "Mahavir Jayanti",
+    "2026-04-03": "Good Friday",
+    "2026-05-01": "Buddha Purnima",
+    "2026-05-27": "Id-ul-Zuha (Bakrid)",
+    "2026-06-26": "Muharram",
+    "2026-08-15": "Independence Day",
+    "2026-09-04": "Janmashtami",
+    "2026-08-26": "Milad-un-Nabi",
+    "2026-10-02": "Mahatma Gandhi Jayanti",
+    "2026-10-20": "Dussehra (Vijayadashami)",
+    "2026-11-08": "Diwali (Deepavali)",
+    "2026-11-24": "Guru Nanak Jayanti",
+    "2026-12-25": "Christmas Day",
+    # 2027 Indian Gazetted National Holidays
+    "2027-01-26": "Republic Day",
+    "2027-03-10": "Id-ul-Fitr (Eid)",
+    "2027-03-22": "Holi",
+    "2027-03-26": "Good Friday",
+    "2027-04-15": "Ram Navami",
+    "2027-04-19": "Mahavir Jayanti",
+    "2027-05-17": "Id-ul-Zuha (Bakrid)",
+    "2027-05-20": "Buddha Purnima",
+    "2027-06-15": "Muharram",
+    "2027-08-15": "Independence Day",
+    "2027-08-25": "Janmashtami",
+    "2027-10-02": "Mahatma Gandhi Jayanti",
+    "2027-10-10": "Dussehra (Vijayadashami)",
+    "2027-10-29": "Diwali (Deepavali)",
+    "2027-11-14": "Guru Nanak Jayanti",
+    "2027-12-25": "Christmas Day",
+}
+
+_CLASS_TIMETABLE_BY_WEEKDAY = {
+    "Monday": [
+        {"period": "P1", "time": "08:30 – 09:15", "subject": "English", "teacher": "Ms. Sunitha Rao", "room": "Room 204"},
+        {"period": "P2", "time": "09:20 – 10:05", "subject": "Physics", "teacher": "Dr. K. Raman", "room": "Lab 1"},
+        {"period": "P3", "time": "10:25 – 11:10", "subject": "Mathematics", "teacher": "Mrs. Ananya Verma", "room": "Room 204"},
+        {"period": "P4", "time": "11:15 – 12:00", "subject": "Chemistry", "teacher": "Mrs. S. Sen", "room": "Chem Lab"},
+        {"period": "P5", "time": "12:45 – 01:30", "subject": "History & Civics", "teacher": "Mrs. Kalyani Murthy", "room": "Room 204"},
+        {"period": "P6", "time": "01:35 – 02:20", "subject": "Physical Education", "teacher": "Coach Anil", "room": "Sports Ground"},
+    ],
+    "Tuesday": [
+        {"period": "P1", "time": "08:30 – 09:15", "subject": "Mathematics", "teacher": "Mrs. Ananya Verma", "room": "Room 204"},
+        {"period": "P2", "time": "09:20 – 10:05", "subject": "Biology", "teacher": "Dr. Shalini Gupta", "room": "Bio Lab"},
+        {"period": "P3", "time": "10:25 – 11:10", "subject": "English Literature", "teacher": "Ms. Sunitha Rao", "room": "Room 204"},
+        {"period": "P4", "time": "11:15 – 12:00", "subject": "Geography", "teacher": "Mrs. Kalyani Murthy", "room": "Room 204"},
+        {"period": "P5", "time": "12:45 – 01:30", "subject": "Art & Craft", "teacher": "Mr. Das", "room": "Studio 2"},
+        {"period": "P6", "time": "01:35 – 02:20", "subject": "Hindi", "teacher": "Mrs. Trivedi", "room": "Room 204"},
+    ],
+    "Wednesday": [
+        {"period": "P1", "time": "08:30 – 09:15", "subject": "Physics", "teacher": "Dr. K. Raman", "room": "Room 204"},
+        {"period": "P2", "time": "09:20 – 10:05", "subject": "Chemistry", "teacher": "Mrs. S. Sen", "room": "Room 204"},
+        {"period": "P3", "time": "10:25 – 11:10", "subject": "Mathematics", "teacher": "Mrs. Ananya Verma", "room": "Room 204"},
+        {"period": "P4", "time": "11:15 – 12:00", "subject": "Computer Science", "teacher": "Mr. Nair", "room": "CS Lab 1"},
+        {"period": "P5", "time": "12:45 – 01:30", "subject": "Social Science", "teacher": "Mrs. Kalyani Murthy", "room": "Room 204"},
+        {"period": "P6", "time": "01:35 – 02:20", "subject": "Music / Choir", "teacher": "Ms. Roy", "room": "AV Room"},
+    ],
+    "Thursday": [
+        {"period": "P1", "time": "08:30 – 09:15", "subject": "Mathematics", "teacher": "Mrs. Ananya Verma", "room": "Room 204"},
+        {"period": "P2", "time": "09:20 – 10:05", "subject": "English", "teacher": "Ms. Sunitha Rao", "room": "Room 204"},
+        {"period": "P3", "time": "10:25 – 11:10", "subject": "Biology Lab", "teacher": "Dr. Shalini Gupta", "room": "Bio Lab"},
+        {"period": "P4", "time": "11:15 – 12:00", "subject": "Physics Lab", "teacher": "Dr. K. Raman", "room": "Physics Lab"},
+        {"period": "P5", "time": "12:45 – 01:30", "subject": "Library Reading", "teacher": "Librarian", "room": "Central Library"},
+        {"period": "P6", "time": "01:35 – 02:20", "subject": "Sports & Games", "teacher": "Coach Anil", "room": "Sports Complex"},
+    ],
+    "Friday": [
+        {"period": "P1", "time": "08:30 – 09:15", "subject": "Chemistry Lab", "teacher": "Mrs. S. Sen", "room": "Chem Lab"},
+        {"period": "P2", "time": "09:20 – 10:05", "subject": "Mathematics", "teacher": "Mrs. Ananya Verma", "room": "Room 204"},
+        {"period": "P3", "time": "10:25 – 11:10", "subject": "Robotics & STEM Lab", "teacher": "Mr. Nair", "room": "STEM Lab"},
+        {"period": "P4", "time": "11:15 – 12:00", "subject": "History & Civics", "teacher": "Mrs. Kalyani Murthy", "room": "Room 204"},
+        {"period": "P5", "time": "12:45 – 01:30", "subject": "English Grammar", "teacher": "Ms. Sunitha Rao", "room": "Room 204"},
+        {"period": "P6", "time": "01:35 – 02:20", "subject": "Club Activities", "teacher": "Faculty Mentor", "room": "Activity Hall"},
+    ],
+    "Saturday": [
+        {"period": "P1", "time": "08:30 – 09:15", "subject": "Mathematics Problem Solving", "teacher": "Mrs. Ananya Verma", "room": "Room 204"},
+        {"period": "P2", "time": "09:20 – 10:05", "subject": "Science Olympiad Prep", "teacher": "Dr. K. Raman", "room": "Room 204"},
+        {"period": "P3", "time": "10:25 – 11:10", "subject": "Coding & AI Club", "teacher": "Mr. Nair", "room": "CS Lab 1"},
+        {"period": "P4", "time": "11:15 – 12:00", "subject": "Co-Curricular Assembly", "teacher": "House Mentor", "room": "Auditorium"},
+    ],
+}
+
+_TEACHER_TIMETABLE_BY_WEEKDAY = {
+    "Monday": [
+        {"period": "P1", "time": "08:30 – 09:15", "subject": "Mathematics", "class_name": "Class 8-A", "room": "Room 201"},
+        {"period": "P2", "time": "09:20 – 10:05", "subject": "Prep & Grading Hour", "class_name": "Staff Room", "room": "Faculty Lounge"},
+        {"period": "P3", "time": "10:25 – 11:10", "subject": "Mathematics", "class_name": "Class 8-B", "room": "Room 204"},
+        {"period": "P4", "time": "11:15 – 12:00", "subject": "Mathematics", "class_name": "Class 9-A", "room": "Room 301"},
+        {"period": "P5", "time": "12:45 – 01:30", "subject": "Remedial Math Clinic", "class_name": "Class 8-B", "room": "Room 204"},
+    ],
+    "Tuesday": [
+        {"period": "P1", "time": "08:30 – 09:15", "subject": "Mathematics", "class_name": "Class 8-B", "room": "Room 204"},
+        {"period": "P2", "time": "09:20 – 10:05", "subject": "Mathematics", "class_name": "Class 9-B", "room": "Room 302"},
+        {"period": "P3", "time": "10:25 – 11:10", "subject": "Prep & Lesson Planning", "class_name": "Staff Room", "room": "Faculty Lounge"},
+        {"period": "P4", "time": "11:15 – 12:00", "subject": "Mathematics", "class_name": "Class 8-A", "room": "Room 201"},
+        {"period": "P5", "time": "12:45 – 01:30", "subject": "STEM Math Lab", "class_name": "Class 9-A", "room": "STEM Lab"},
+    ],
+    "Wednesday": [
+        {"period": "P1", "time": "08:30 – 09:15", "subject": "Mathematics", "class_name": "Class 9-A", "room": "Room 301"},
+        {"period": "P2", "time": "09:20 – 10:05", "subject": "Mathematics", "class_name": "Class 8-A", "room": "Room 201"},
+        {"period": "P3", "time": "10:25 – 11:10", "subject": "Mathematics", "class_name": "Class 8-B", "room": "Room 204"},
+        {"period": "P4", "time": "11:15 – 12:00", "subject": "Prep & Paper Review", "class_name": "Staff Room", "room": "Faculty Lounge"},
+        {"period": "P5", "time": "12:45 – 01:30", "subject": "Mathematics", "class_name": "Class 9-B", "room": "Room 302"},
+    ],
+    "Thursday": [
+        {"period": "P1", "time": "08:30 – 09:15", "subject": "Mathematics", "class_name": "Class 8-B", "room": "Room 204"},
+        {"period": "P2", "time": "09:20 – 10:05", "subject": "Mathematics", "class_name": "Class 9-A", "room": "Room 301"},
+        {"period": "P3", "time": "10:25 – 11:10", "subject": "Mathematics", "class_name": "Class 8-A", "room": "Room 201"},
+        {"period": "P4", "time": "11:15 – 12:00", "subject": "Mathematics", "class_name": "Class 9-B", "room": "Room 302"},
+        {"period": "P5", "time": "12:45 – 01:30", "subject": "Department Sync", "class_name": "Math Dept", "room": "Conference B"},
+    ],
+    "Friday": [
+        {"period": "P1", "time": "08:30 – 09:15", "subject": "Mathematics", "class_name": "Class 9-B", "room": "Room 302"},
+        {"period": "P2", "time": "09:20 – 10:05", "subject": "Mathematics", "class_name": "Class 8-B", "room": "Room 204"},
+        {"period": "P3", "time": "10:25 – 11:10", "subject": "Prep & Homework Audit", "class_name": "Staff Room", "room": "Faculty Lounge"},
+        {"period": "P4", "time": "11:15 – 12:00", "subject": "Mathematics", "class_name": "Class 8-A", "room": "Room 201"},
+        {"period": "P5", "time": "12:45 – 01:30", "subject": "Mathematics", "class_name": "Class 9-A", "room": "Room 301"},
+    ],
+    "Saturday": [
+        {"period": "P1", "time": "08:30 – 09:15", "subject": "Mathematics Problem Solving", "class_name": "Class 8-B", "room": "Room 204"},
+        {"period": "P2", "time": "09:20 – 10:05", "subject": "Olympiad Coaching", "class_name": "Class 9-A", "room": "Room 301"},
+        {"period": "P3", "time": "10:25 – 11:10", "subject": "Weekly Pacing Review", "class_name": "Academic Wing", "room": "Faculty Lounge"},
+    ],
+}
+
+
 @router.get("/calendar-events")
 async def get_student_calendar_events(db: AsyncSession = Depends(get_db)):
     """
-    Authoritative calendar events: Returns all registered school events from DB
-    along with academic dates and holidays.
+    Authoritative calendar: Returns ONLY Admin-registered School Events and
+    Indian Gazetted National Holidays (Sundays are handled as weekly holidays).
+    No state-wise holidays, substitution gaps, or teacher leave clutter.
     """
     res = await db.execute(select(Event).order_by(Event.id.desc()))
     events = res.scalars().all()
-    
+
     output = []
+    for hol_date, hol_name in sorted(INDIAN_NATIONAL_HOLIDAYS.items()):
+        output.append({
+            "id": f"nat-{hol_date}",
+            "title": hol_name,
+            "date": hol_date,
+            "location": "Pan-India Gazetted Holiday",
+            "description": "Indian National Holiday — School Closed",
+            "status": "National Holiday",
+            "type": "holiday",
+            "is_national": True,
+        })
+
     for ev in events:
         output.append({
             "id": ev.id,
@@ -544,11 +688,101 @@ async def get_student_calendar_events(db: AsyncSession = Depends(get_db)):
             "location": ev.location,
             "description": ev.description,
             "banner_url": ev.banner_url,
-            "status": ev.status,
-            "type": "event"
+            "status": ev.status or "Scheduled",
+            "type": "event",
+            "is_national": False,
         })
 
     return output
+
+
+@router.get("/day-timetable")
+async def get_day_timetable(
+    date: str,
+    role: str = "student",
+    class_name: Optional[str] = None,
+    teacher_name: Optional[str] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Return role-specific timetable for a calendar date, respecting Sundays & National Holidays."""
+    try:
+        dt = datetime.date.fromisoformat(date[:10])
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Expected YYYY-MM-DD.")
+
+    weekday = dt.strftime("%A")
+    nat_holiday = INDIAN_NATIONAL_HOLIDAYS.get(dt.isoformat())
+    if dt.weekday() == 6 or nat_holiday:
+        return {
+            "date": dt.isoformat(),
+            "weekday": weekday,
+            "is_holiday": True,
+            "holiday_name": nat_holiday or "Sunday (Weekly Holiday)",
+            "role": role.lower(),
+            "periods": [],
+        }
+
+    clean_role = role.lower().strip()
+    target_class = (class_name or "Class 8-B").strip()
+    target_teacher = (teacher_name or "Mrs. Ananya Verma").strip()
+
+    from app.models.models import TimetableSlot
+    from app.routers.academic import ensure_default_timetable_slots
+    await ensure_default_timetable_slots(db)
+
+    if clean_role == "teacher":
+        res = await db.execute(
+            select(TimetableSlot)
+            .where(
+                TimetableSlot.weekday == weekday,
+                TimetableSlot.status == "Published",
+                func.lower(TimetableSlot.teacher_name) == target_teacher.lower(),
+            )
+            .order_by(TimetableSlot.period_number.asc())
+        )
+        rows = res.scalars().all()
+        periods = [
+            {
+                "period": r.period_label,
+                "time": r.time_range,
+                "subject": r.subject,
+                "class_name": r.class_name,
+                "room": r.room,
+            }
+            for r in rows
+        ] or _TEACHER_TIMETABLE_BY_WEEKDAY.get(weekday, [])
+    else:
+        res = await db.execute(
+            select(TimetableSlot)
+            .where(
+                TimetableSlot.weekday == weekday,
+                TimetableSlot.status == "Published",
+                TimetableSlot.class_name == target_class,
+            )
+            .order_by(TimetableSlot.period_number.asc())
+        )
+        rows = res.scalars().all()
+        periods = [
+            {
+                "period": r.period_label,
+                "time": r.time_range,
+                "subject": r.subject,
+                "teacher": r.teacher_name,
+                "room": r.room,
+            }
+            for r in rows
+        ] or _CLASS_TIMETABLE_BY_WEEKDAY.get(weekday, [])
+
+    return {
+        "date": dt.isoformat(),
+        "weekday": weekday,
+        "is_holiday": False,
+        "holiday_name": None,
+        "role": clean_role,
+        "class_name": class_name or "Class 8-B",
+        "teacher_name": teacher_name or "Mrs. Ananya Verma",
+        "periods": periods,
+    }
 
 # --- 4. Official Document Vault (View-Only for Student) ---
 @router.get("/documents/{student_id}", response_model=list[OfficialDocumentResponse])
@@ -567,6 +801,16 @@ async def get_student_tc_status_for_portal(student_id: int, db: AsyncSession = D
 async def get_student_substitutions(db: AsyncSession = Depends(get_db)):
     from app.routers.admin import list_substitution_slots
     return await list_substitution_slots(db)
+
+
+@router.get("/materials")
+async def get_student_study_materials(
+    class_name: Optional[str] = Query(None),
+    subject: Optional[str] = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    from app.routers.academic import list_study_materials
+    return await list_study_materials(db, class_name=class_name, subject=subject, verified_only=False)
 
 
 # --- 5. K-5 Junior Gamification Engine Endpoints ---

@@ -1,9 +1,9 @@
 # PRODUCT REQUIREMENTS DOCUMENT (PRD)
 ## EDU360 — K–12 Institutional Management, Live Education & Unified SIS Ecosystem
 
-**Document Version:** 3.5 (Production Hardened — Live Gatekeeper, Four-Eye Revision & Dynamic Exit Architecture)  
+**Document Version:** 4.0 (Hybrid Modular Architecture — Escalations, Role Consolidation & Governance)  
 **Target Segment:** K–12 Education (Nursery to Class 12)  
-**Platforms:** Web Application (Admin, Coordinators, Teachers, Secondary Students) & Mobile Application (Parents, Companion PWA for Students/Teachers)  
+**Platforms:** Web Application (Admin, Core & Modular Coordinators, Teachers, Secondary Students) & Mobile Application (Parents, Companion PWA for Students/Teachers)  
 **Target Audience:** Executive Leadership, System Architects, Full-Stack Engineers, UI/UX Designers, QA Engineers  
 **File Location:** [`docs/prd/PRD.md`](file:///e:/Diradz/EDU360/docs/prd/PRD.md)  
 **Synchronized Architectural Reference:** [`docs/architecture/ROLE_WISE_ARCHITECTURE_AND_WORKFLOWS.md`](file:///e:/Diradz/EDU360/docs/architecture/ROLE_WISE_ARCHITECTURE_AND_WORKFLOWS.md)
@@ -14,30 +14,35 @@
 
 **EDU360** is an enterprise-grade, cloud-native **Educational Operating System & Student Outcomes Platform** engineered for K–12 institutions. Traditional School ERPs operate as disconnected, static digital registers that spam users with notifications and leave leadership blind to operational risks. 
 
-EDU360 functions as a **Unified Action & Intelligence System** connecting **Administration, 4 Specialized Coordinators, Teachers, Parents, and Students** around five foundational product principles:
+EDU360 functions as a **Unified Hybrid Action & Intelligence System** connecting **Administration, Core Academic/Finance/Exam/Admissions Coordinators, Modular Operations Roles (`operation_coordinator`, `campus_ops`, `transport_coordinator`, `inventory_coordinator`), Teachers, Parents, and Students** around six foundational product principles:
 
-1. **Actionable Management Intelligence:** Instead of forcing school leaders to sift through static reports or mock metrics, EDU360 highlights *what needs attention today, why it matters, and who needs to take action* via a real-time **Red / Orange / Green Priority Triage Engine** and a **100% Database-Aggregated Executive Pulse** (live collections, real fee aging tiers, pending waiver counts, live payroll status, and pending exit clearances directly from PostgreSQL). Deprecated, non-operational domains (transport and physical inventory) are purged from active triage pipelines.
-2. **Outcome-Oriented Parent Involvement & Tri-Directional Communications:** Instead of spamming parents with 15 disconnected notifications a day, EDU360 provides an **anti-spam moving-slider dashboard** on mobile for routine updates, coupled with a shared **Student Focus Table** for targeted weak-subject improvement, multi-student family profile switching, and high-signal alerts (morning absence warnings, homework oversight, and late join gatekeeper alerts).
-3. **Zero Extra Burden for Teachers & Real $T_0$ Telemetry:** Routine administrative toil is automated—online class attendance is governed by a **4-Tier WebRTC Gatekeeper & Auto-Lock Engine** calculated against true PostgreSQL class start timestamps ($T_0$), completely replacing synthetic sliders and simulators. Joins $\le 10\text{m}$ auto-verify as `Present`, $10\text{--}15\text{m}$ mark `Late`, $15\text{--}20\text{m}$ hold in a `Pending Gatekeeper` lobby for 1-click teacher admission, and $>20\text{m}$ automatically lock out students as `Absent` with parent notification fan-out. In addition, period-wise subject attendance is auto-excused upon approved leave, curriculum delivery is checked off directly into PostgreSQL, homework assignment triggers dual notification fan-out, and submissions are evaluated inside a browser-based multi-page **SpeedGrader canvas**.
-4. **Deterministic Time-Alignment & Governance-First Security:** The entire platform operates against a centralized **ClockProvider** simulation engine, synchronizing timetables, period bells, and exam lifecycles across all 8 portals. Cryptographic HMAC-SHA256 tokens, targeted user-level notifications, four-eye payroll revision loops with granular payslip adjustments (`PATCH /api/finance/payroll/slips/{id}`), and pessimistic row locks (`SELECT ... FOR UPDATE`) ensure zero double-bookings, zero payment race conditions, and complete auditability.
-5. **Zero-Disruption Atomic SIS Onboarding & Reversible Exit Lifecycle:** New candidate conversions from Admissions CRM execute as a single-pass transactional inception that calculates sequential roll numbers, seeds standardized annual fee milestones, links parental user accounts, and propagates instantly to teacher and exam rosters. For student exits, the system enforces authentic fee verification against `FeeDefaulter`, generates dynamic SHA-256 document certificates (`#TC-{id.padStart(4, '0')}-REG`), and provides an **Administrative Rollback Engine** (`DELETE /api/admin/exit-clearances/{id}`) that cleanly restores student status back to `Active`.
+1. **Actionable Management Intelligence & Universal Escalation Loop:** Highlights *what needs attention today, why it matters, and who needs to take action* via a real-time **Red / Orange / Green Priority Triage Engine**, a **100% Database-Aggregated Executive Pulse**, and a **Universal Staff Escalation System** (`POST /api/admin/escalations`) where any staff/coordinator can escalate exceptions directly to the Principal's inbox and receive back-linked `AdminTask` directives.
+2. **Hybrid Modular Architecture & Reduced Role Complexity:** Schools can dynamically enable or hold institutional wings (`admissions_crm`, `finance`, `exams`, `lms`, `transport`, `inventory`, `campus_ops`) via `SchoolModuleConfig`. Front-office Library, Visitor Gate-Pass, and Operations Tasks are consolidated into the **Operation Coordinator (`/operation_coordinator`)** and shared **Campus Ops (`/campus_ops`)** wing, while Teachers are cleanly scoped by **Class Teacher vs. Subject Teacher** (`TeacherClassAssignment`) to eliminate UI clutter.
+3. **Outcome-Oriented Parent Involvement & Tri-Directional Communications:** Instead of spamming parents with 15 disconnected notifications a day, EDU360 provides an **anti-spam moving-slider dashboard** on mobile for routine updates, coupled with a shared **Student Focus Table**, multi-student family profile switching, and high-signal alerts (morning absence warnings, missing homework reminders, remedial excuses/escalations, and late join gatekeeper alerts).
+4. **Zero Extra Burden for Teachers & Real $T_0$ Telemetry:** Online class attendance is governed by a **4-Tier WebRTC Gatekeeper & Auto-Lock Engine** calculated against true PostgreSQL class start timestamps ($T_0$) ($\le 10\text{m}$ Present, $10\text{--}15\text{m}$ Late, $15\text{--}20\text{m}$ Gatekeeper Lobby, $>20\text{m}$ Auto-Lock Absent). Period-wise subject attendance is auto-excused upon approved leave, curriculum delivery is checked off into PostgreSQL, homework assignment triggers dual notification fan-out, and submissions are evaluated inside a browser-based multi-page **SpeedGrader canvas**.
+5. **Deterministic Time-Alignment & Governance-First Security:** Centralized **ClockProvider** simulation engine, HMAC-SHA256 tokens, hardened role-based access guards across exam/finance routers, configurable **Grading & Moderation Policies** (`GradingModerationPolicy`), **Portion Lock** exam synchronization, four-eye payroll revision loops (`PATCH /api/finance/payroll/slips/{id}`), and pessimistic row locks (`SELECT ... FOR UPDATE`).
+6. **Zero-Disruption Atomic SIS Onboarding & Reversible Exit Lifecycle:** Admissions conversions execute as single-pass transactional inceptions (plus Bulk CSV onboarding for students and transport routes), while student exits enforce live `FeeDefaulter` verification, dynamic SHA-256 certificates (`#TC-{id.padStart(4, '0')}-REG`), and **Administrative Rollback** (`DELETE /api/admin/exit-clearances/{id}`).
 
 ---
 
-## 2. Platform Strategy & Multi-Portal Architecture
+## 2. Platform Strategy & Multi-Portal Architecture (Hybrid Model)
 
-EDU360 follows a **Role-Optimized Platform Strategy** tailored to ergonomic workstation needs, user mobility, and task complexity across all **8 Canonical Roles**:
+EDU360 follows a **Hybrid Modular Role Strategy** combining **8 Core Institutional Portals** with **Configurable Operations Wings** controlled by `SchoolModuleConfig`:
 
-| User Role | Route / Portal | Primary Platform | Secondary Platform | Operational Rationale |
-| :--- | :--- | :--- | :--- | :--- |
-| **Super Admin / Principal** | `/admin` | **Web App (Desktop 1080p+)** | Mobile Web (Urgent alerts only) | High-density priority triage, institutional task delegation, statutory document vault locking, medical re-exam adjudication, and administrative overrides. |
-| **Academic Coordinator** | `/academic_coordinator` | **Web App (Desktop/Laptop)** | Tablet Web | Curriculum pacing audit, conflict-free teacher timetable substitutions, faculty workload balancing, and inter-coordinator exam-syllabus sync. |
-| **Exam Coordinator** | `/exam_coordinator` | **Web App (Desktop/Laptop)** | Tablet Web | Atomic batch class exam scheduling, hall deployment, seat allocation, financial clearance gating, dynamic admit cards, and re-exam scheduling. |
-| **Accounts Coordinator** | `/accounts_coordinator` | **Web App (Desktop/Laptop)** | Tablet Web | Real-time 3-tier fee aging, authentic counter cash/cheque collection, fee structures, online bank reconciliation, and monthly staff payroll with LOP deductions (Maker). |
-| **Admissions Coordinator** | `/admissions_coordinator` | **Web App (Desktop/Laptop)** | Mobile App / Tablet | 24/7 AI chatbot lead capture CRM, follow-up call tracking, and 1-click atomic conversion into SIS profiles with sibling discounts (15%) and parent-user linkage. |
-| **Teachers** | `/teacher` | **Web App (Desktop/Laptop)** | Mobile App / Tablet | Desktop displays optimal for LiveKit classroom hosting, browser SpeedGrader annotation, homework assignment fan-out, PTM attendance & summary notes, and categorized staff leave. |
-| **Parents** | `/parent` | **Mobile App (Android / iOS)** | Responsive Web | Mobile-first for on-the-go push notifications, multi-child family switching, 1-tap UPI fee payments with authentic QR codes, morning absence alerts, and PTM booking. |
-| **Students (Secondary)** | `/student` | **Web App (Desktop/Laptop)** | Mobile App / Tablet (PWA) | Full-width displays for distraction-free LiveKit classes, digital notes, dynamic admit cards with seating details, online exams, and homework uploads. |
+| User Role | Route / Portal | Tier / Activation | Primary Platform | Operational Rationale |
+| :--- | :--- | :---: | :--- | :--- |
+| **Super Admin / Principal** | `/admin` | **Core (Always On)** | **Web App (Desktop 1080p+)** | Live DB Executive Pulse, Universal Escalations Inbox & Task Assignment, Hybrid Module Toggles, Grading Policies, Bulk CSV Onboarding, and Administrative Overrides/Rollbacks. |
+| **Academic Coordinator** | `/academic_coordinator` | **Core (Always On)** | **Web App (Desktop/Laptop)** | Curriculum pacing audit, Exam Sync & **Portion Lock / Trim**, conflict-free teacher substitutions, Timetable Builder, and PTM faculty compliance. |
+| **Exam Coordinator** | `/exam_coordinator` | **Core (Always On)** | **Web App (Desktop/Laptop)** | Atomic batch exam scheduling, hardened RBAC question paper vault, **Moderation Analytics**, MediaPipe AI proctoring, dynamic admit cards, and re-exams. |
+| **Accounts Coordinator** | `/accounts_coordinator` | **Core (Always On)** | **Web App (Desktop/Laptop)** | 3-tier fee aging, counter & UPI payments, **Post-Dated Cheques (PDC)** clear/bounce lifecycle, **PO / Store Expenditure** settlement, **Tally XML** export, and Payroll Maker + Slip Revision. |
+| **Admissions Coordinator** | `/admissions_coordinator` | **Core / Module-Gated** | **Web App (Desktop/Laptop)** | 24/7 AI chatbot lead CRM, relational follow-up queue (`AdmissionFollowup`), and 1-click atomic SIS conversion with 15% sibling discount. |
+| **Operation Coordinator** | `/operation_coordinator` | **Hybrid Consolidated** | **Web App (Desktop/Laptop)** | Consolidated front-office operations role managing **Library Books/Loans**, **Visitor & Early-Pickup Gate Passes**, and **Campus Ops Tasks** in one unified desk. |
+| **Campus Ops Wing** | `/campus_ops` | **Hybrid (Optional Hold)** | **Web App (Shared Wing)** | Shared modular wing accessible by `admin`, `academic_coordinator`, `inventory_coordinator`, and `teacher` when `campus_ops` module is enabled. |
+| **Transport Coordinator** | `/transport_coordinator` | **Hybrid Modular Wing** | **Web App (Desktop/Laptop)** | Fleet routes, RTO fitness/insurance compliance, driver PSV/PCC/medical verification, bulk route CSV import, and parent route change requests. |
+| **Inventory / Store Lead** | `/inventory_coordinator` | **Hybrid Modular Wing** | **Web App (Desktop/Laptop)** | Lab consumables, **Student Kit Issues** (uniform/book billing to fee ledger), **Store Vendors & Expenditures**, **Teacher Equipment Requests**, and PO/GRN custody. |
+| **Teachers** | `/teacher` | **Core (Always On)** | **Web App (Desktop/Laptop)** | Scoped by **Class Teacher vs Subject Teacher** (`TeacherClassAssignment`); hosts LiveKit 4-Tier Gatekeeper, multi-page SpeedGrader, missing HW reminders, and Remedial escalation. |
+| **Parents** | `/parent` | **Core (Always On)** | **Mobile App (Android / iOS)** | Multi-child switching, anti-spam slider, UPI QR payments, PTM booking, medical re-exam petitions, and transport change requests. |
+| **Students (Secondary)** | `/student` | **Core (Always On)** | **Web App (Desktop/Laptop)** | LiveKit classes with gatekeeper lobby, Study Materials Vault, dynamic admit cards, online exams with local MediaPipe proctoring, and multi-page homework uploads. |
 
 ---
 
@@ -79,6 +84,14 @@ EDU360 follows a **Role-Optimized Platform Strategy** tailored to ergonomic work
 | **Exit Clearance Admin Rollback & Reset**| **Rollback to Active**| None | None | None | None | None | None | None |
 | **Staff Payslip Line-Item Revision** | **Request Revision**| None | None | **Adjust Slips (Maker)**| None | View Updated | None | None |
 | **Admissions Follow-up Queue CRM** | Full (Audit) | None | None | None | **Full (Schedule & Call)**| None | None | None |
+| **Hybrid Module Feature Toggles** | **Enable / Hold** | View Config | View Config | View Config | View Config | View Config | Gated | Gated |
+| **Universal Staff Escalation & Tasks** | **Review & Assign** | **Escalate / Act**| **Escalate / Act**| **Escalate / Act**| **Escalate / Act**| **Escalate / Act**| Blocked | Blocked |
+| **Exam Portion Lock & Trim Sync** | Full (Audit) | **Trim & Lock** | **Enforce Lock** | None | None | View Locked | None | None |
+| **Grading Policy & Moderation Guard** | **Set Policy** | View Only | **Apply Moderation**| None | None | View Marks | View Grades | View Grades |
+| **PDC Lifecycle, PO & Tally Export** | **Approve PO** | None | None | **PDC / Issue PO / Tally**| None | Request Equip | None | Issue Cheque |
+| **Class vs Subject Teacher Scoping** | Full (Audit) | View Scope | None | None | None | **Scoped Cockpit**| None | None |
+| **Operation Coord / Campus Ops Wing** | **Full (Audit)** | **Campus Ops** | None | None | None | **Campus Ops** | Borrow / Pass| Early Pickup |
+| **Transport & Store Modular Wings** | **Approve Req** | None | None | Fee Ledger Sync | Route Seed | **Equip Request**| Kit / Bus Info| **Bus Change Req**|
 
 ---
 
@@ -102,21 +115,19 @@ EDU360 follows a **Role-Optimized Platform Strategy** tailored to ergonomic work
 ---
 
 ### 4.2 Role 2: Teacher Portal (`/teacher` — Web-First)
-1. **Teacher Home Dashboard & Dynamic Schedule Ticker:** Driven by `ClockProvider` highlighting active period, upcoming lectures, pending homework grading, and assigned examination invigilation duties synchronized with the Exam Coordinator.
-2. **Live Lecture Broadcaster & 4-Tier Gatekeeper Cockpit:** Integrated LiveKit WebRTC room broadcaster with digital whiteboard controls, mute-all capability, and real-time student gatekeeper management:
+1. **Class Teacher vs. Subject Teacher Role Scoping (`TeacherClassAssignment`):** `GET /api/teacher/me/scope` resolves whether the teacher is the designated Class Teacher (Homeroom) or a Subject Teacher for each section, tailoring attendance, leave, and day timetable (`GET /api/teacher/day-timetable`) views to reduce dashboard complexity.
+2. **Teacher Home Dashboard & Dynamic Schedule Ticker:** Driven by `ClockProvider` highlighting active period, upcoming lectures, pending homework grading, Study Materials Vault (`GET /api/teacher/materials`), and assigned examination invigilation duties synchronized with the Exam Coordinator.
+3. **Live Lecture Broadcaster & 4-Tier Gatekeeper Cockpit:** Integrated LiveKit WebRTC room broadcaster with digital whiteboard controls, mute-all capability, and real-time student gatekeeper management:
    - Evaluates real elapsed time from room inception ($T_0$).
    - 1-click **Allow (Critical)** to admit students joining between 15–20 minutes with a critical tardiness stamp.
    - 1-click **Deny (Absent)** to reject entry and persist `Absent` status to SIS.
    - **Auto-Lock Session** trigger (`POST /api/teacher/live-classes/{id}/auto-lock`) for immediate security lockdown.
-3. **SpeedGrader Studio & Multi-Page Document Pipeline:** 2-pane evaluation workspace with server-side multi-page PDF decomposition (`GET /api/teacher/homework-file-pages`). Teachers upload multi-page assignments (`POST /api/teacher/homework/upload`), inspect submissions page-by-page, draw freehand stylus corrections, write remarks, and assign scores directly in the browser.
-4. **Homework Assignment & Cohort Notification Fan-Out:** When a teacher assigns homework (`POST /api/teacher/homework`), the system automatically dispatches dual notifications:
-   - To **Students**: *"New Homework Assigned: [Title] ([Subject]) — Due: [Date]"*.
-   - To **Parents**: *"New Homework Posted for Class [X]: [Title]. Due: [Date]. Please ensure timely completion."*
-5. **Automated Morning Absence Alert to Parents:** When a teacher marks a student `Absent` during morning homeroom roll call or period-level subject attendance, the system dispatches a **CRITICAL** alert to the registered parent with a direct deep-link (`/parent?tab=leave`) to submit an excused leave request.
-6. **Curriculum Delivery Logging:** Unit check-off (`POST /api/teacher/curriculum/log-unit`) directly persists progress into the PostgreSQL `CurriculumPacing` table, auto-calculating pacing velocity (`Ahead`, `On Track`, `Lagging`) and triggering audit alerts if syllabus falls behind.
-7. **Conflict-Free Substitution Proxy Injection:** When an absent teacher is replaced, proxy periods are strictly injected into the *selected substitute teacher's schedule* (`inject_substitution_period`), preserving individual timetables without cross-faculty schedule corruption.
-8. **PTM Attendance & Summary Notes Governance:** Teachers mark faculty and parent attendance (`POST /api/teacher/ptm/slots/{id}/mark-attendance`) as `COMPLETED`, `TEACHER_ABSENT`, or `PARENT_NO_SHOW`, recording meeting summary notes that automatically push to the parent's app.
-9. **Staff Leave & Short-Permission Management:** Apply for categorized leaves (*Casual Leave - CL*, *Sick Leave - SL*, *Earned Leave - EL*, or *Loss of Pay - LOP*) specifying affected teaching periods. Approved LOP leaves automatically feed into Accounts Coordinator payroll deductions.
+4. **SpeedGrader Studio & Multi-Page Document Pipeline:** 2-pane evaluation workspace with server-side multi-page PDF decomposition (`GET /api/teacher/homework-file-pages`). Teachers upload multi-page assignments (`POST /api/teacher/homework/upload`), inspect submissions page-by-page, draw freehand stylus corrections, write remarks, and assign scores directly in the browser.
+5. **Homework Assignment Fan-Out & Missing Reminders:** When a teacher assigns homework (`POST /api/teacher/homework`), the system dispatches dual notifications to Students and Parents. Teachers can also trigger targeted missing-submission reminders (`POST /api/teacher/homework/remind-missing`) directly to parents.
+6. **Automated Morning Absence Alert & Remedial Escalation:** Marking a student `Absent` dispatches a **CRITICAL** alert to the parent (`/parent?tab=leave`). For remedial non-compliance, teachers can excuse (`POST /api/remedial/{id}/excuse`), resume, or escalate (`POST /api/remedial/{id}/escalate`) directly to the Principal's Triage Inbox.
+7. **Universal Staff Escalation & Equipment Requests:** Built-in `EscalateToAdminButton` (`POST /api/admin/escalations`) for urgent classroom/discipline exceptions, plus direct equipment/consumable requests (`TeacherEquipmentRequest`) to the Inventory/Store desk.
+8. **Curriculum Delivery Logging & Conflict-Free Substitution:** Unit check-off (`POST /api/teacher/curriculum/log-unit`) persists into PostgreSQL `CurriculumPacing`; proxy periods inject strictly into the selected substitute's timetable.
+9. **PTM Attendance & Staff Leave Management:** Mark PTM `COMPLETED`/`TEACHER_ABSENT`/`PARENT_NO_SHOW` with summary notes; apply for CL/SL/EL/LOP leaves feeding payroll LOP deductions.
 
 ---
 
@@ -138,50 +149,36 @@ EDU360 follows a **Role-Optimized Platform Strategy** tailored to ergonomic work
 ---
 
 ### 4.4 Role 4: Super Admin / Principal Console (`/admin` — Web-First)
-1. **100% Live DB-Aggregated Executive Pulse:** Consolidates live institutional metrics queried directly from PostgreSQL, eliminating all static fallback values:
-   - **Accounts & Inflows:** Today's collections sum and gateway settlement pipeline from `PaymentTransaction`.
-   - **Defaulter Aging & Waivers:** Live overdue aging tiers (<30d, 30–60d, >60d critical) and pending fee waiver count from `FeeDefaulter`.
-   - **Payroll Batch Status:** Current month batch status, total staff count, gross totals, and net payable from `PayrollBatch`.
-   - **Action Queue:** Live count of pending exit clearances (`ExitClearance`) and pending staff permissions.
-2. **Atomic Single-Pass SIS Onboarding Engine:** Converts admissions leads into enrolled students in a single ACID transaction (`POST /api/admin/crm/enquiries/{id}/convert`):
-   - Computes next sequential roll number via `_next_sequential_roll_no`.
-   - Automatically seeds 6 standardized annual fee milestones via `_seed_student_fee_milestones`.
-   - Links `parent_user_id` for multi-child family portal access.
-   - Applies 15% sibling discount if sibling is enrolled.
-   - Generates initial admission invoice in Accounts Coordinator ledger.
-   - Propagates new student to Teacher, Academic, and Exam rosters immediately.
-3. **Student Lifecycle Termination & Administrative Rollback (`DELETE /api/admin/exit-clearances/{id}`):**
-   - When exit clearance is completed, student status transitions to `Withdrawn`. All active student count metrics, exam rosters, and defaulter queries automatically filter out withdrawn students.
-   - If exit clearance was initiated erroneously, Super Admin can execute **Administrative Rollback**, which deletes the exit clearance record and automatically restores the student's status back to `Active` in PostgreSQL.
-4. **Administrative Override & Governance Engine:** Five concrete executive bypass domains enabling the Principal to override student leave rejections, force-close stalled SLA tasks, decouple exam moderation freezes, and clear fee hall-ticket blocks. Downstream roles are locked out (`403 Forbidden`) from reversing executive decisions.
-5. **Dynamic Homeroom Teacher Override Notification Cascade:** When an administrative leave override is executed, the system resolves the student's exact homeroom teacher user ID and dispatches a high-priority `ADMIN_OVERRIDE_ALERT` with executive justification notes.
-6. **Medical Re-Exam Adjudication:** Principal reviews parent re-exam requests (`ReExamRequest`), verifies submitted medical evidence, and approves the petition for Exam Coordinator scheduling.
-7. **Four-Eye Payroll Authorization & Revision Loop:** Principal audits monthly salary batch computed by Accounts Coordinator. If adjustments are required, Principal requests revisions with audit remarks (`POST /api/finance/payroll/batches/{id}/request-revision`), prompting slip-level adjustments before final authorization and disbursement.
-8. **Dual-Signature Student Exit / TC Clearance:** Orchestrates institutional sign-offs across Library, Labs, Sports, and Finance. Validates fee clearance against real database records, formats dynamic SHA-256 scan certificates (`#TC-{id.padStart(4, '0')}-REG`), and requires both Parent Digital Approval (OTP) and Principal Scanned Physical Signature before permanent vault sealing.
+1. **100% Live DB-Aggregated Executive Pulse & Hybrid Module Toggles (`SchoolModuleConfig`):** Consolidates live institutional metrics queried directly from PostgreSQL (`PaymentTransaction`, `FeeDefaulter`, `PayrollBatch`, `ExitClearance`). Admin controls institutional feature gating via `GET /api/admin/modules` and `PATCH /api/admin/modules/{module_key}` to enable/hold wings (`admissions_crm`, `finance`, `exams`, `lms`, `transport`, `inventory`, `campus_ops`).
+2. **Universal Staff Escalations Inbox & Triage-to-Task Delegation:** Receives staff/coordinator escalations (`POST /api/admin/escalations`) and remedial non-compliance alerts (`TriageAlert`). Admin assigns alerts directly to target roles as tracked `AdminTask` directives via `POST /api/admin/triage/{alert_id}/assign-task`, which auto-resolve the alert upon task completion.
+3. **Configurable Grading & Moderation Policies (`GradingModerationPolicy`):** Admin defines class-tier pass percentages, CBSE grading schemes (`CBSE_A1_E`), max grace marks per subject, and cohort moderation thresholds via `GET/PUT /api/admin/grading-policies`.
+4. **Atomic Single-Pass & Bulk CSV SIS Onboarding:** Converts admissions leads (`POST /api/admin/crm/enquiries/{id}/convert`) or imports cohorts in bulk via `POST /api/admin/onboarding/students/bulk` and `POST /api/admin/onboarding/routes/bulk`, seeding sequential roll numbers and 6 annual fee milestones.
+5. **Student Lifecycle Termination & Administrative Rollback (`DELETE /api/admin/exit-clearances/{id}`):** Transitions completed exits to `Withdrawn` and filters them from active rosters; supports **Administrative Rollback** restoring student status back to `Active`.
+6. **Administrative Override & Homeroom Notification Cascade:** Five executive bypass domains with downstream `403 Forbidden` lockout and targeted `ADMIN_OVERRIDE_ALERT` notifications to the exact homeroom teacher.
+7. **Medical Re-Exam Adjudication, PO Decisions & Self-Service Password Reset:** Reviews `ReExamRequest` petitions, approves/rejects Purchase Orders (`POST /api/finance/purchase-orders/{po_id}/admin-decision`), and resets staff/student passwords (`POST /api/auth/admin-reset-password`).
+8. **Four-Eye Payroll Authorization & Dual-Signature TC Clearance:** Requests payroll revisions or authorizes batches; validates live `FeeDefaulter` dues, formats dynamic SHA-256 scan certificates (`#TC-{id.padStart(4, '0')}-REG`), and seals exits.
 
 ---
 
 ### 4.5 Role 5: Exam Coordinator Portal (`/exam_coordinator` — Web-First)
-1. **Atomic Batch Class Exam Scheduling:** Eliminates piecemeal scheduling. Coordinators select class and term series (e.g., *Class 8 — Term 1 Final Examinations 2026*) and schedule all subjects in one atomic transaction, generating a unique `batch_id` and `series_name`.
+1. **Atomic Batch Class Exam Scheduling & Hardened RBAC:** Schedules all subjects for a class in one atomic transaction (`batch_id`, `series_name`) protected by strict `require_role` guards across all question paper, schedule, gradebook, hall-ticket, and report-card endpoints.
 2. **Teacher Invigilation Schedule Synchronization:** Synchronizes scheduled exam sessions with teacher personal timetables, publishing invigilator duties with room and period timings.
-3. **Dynamic Exam Surveillance WebSocket Engine:** Exam proctoring rooms dynamically resolve based on class and section (`get_surveillance_room` $\to$ `exam-room-{class}-{section}`), enabling multi-room simultaneous monitoring without signal cross-talk.
+3. **Dynamic Exam Surveillance & Local MediaPipe Proctoring:** Proctoring rooms dynamically resolve by class/section (`exam-room-{class}-{section}`), backed by local MediaPipe WASM/model assets (`frontend/public/mediapipe/`), candidate AI explanations (`POST /api/exams/candidates/{id}/explain`), and proctor analysis sheets (`GET /api/exams/students/{id}/proctor-analysis-sheet`).
 4. **Financial Fee Hold Gating on Admit Cards:** Enforces fee clearance gates. Students with outstanding arrears are prevented from generating admit cards unless overridden by Administration.
-5. **Inter-Coordinator Exam & Syllabus Sync Protocol:** Receives alignment requests (`ExamSyncRequest`) from Academic Coordinator when subject pacing lags. Jointly resolves whether to postpone the exam (`POSTPONE_EXAM`), trim syllabus cut-offs (`TRIM_SYLLABUS_CUTOFF`), or schedule remedial sessions.
+5. **Inter-Coordinator Exam Sync & Portion Lock Protocol:** Receives alignment requests (`ExamSyncRequest`) and portion trim/locks (`portion_locked`, `locked_portion_summary`) from Academic Coordinator so assessments match taught syllabus.
 6. **Examination Session Lifecycle Engine:** Controls live examination execution via `session_status`: `SCHEDULED` $\to$ `LOBBY_OPEN` $\to$ `COMMENCED` $\to$ `CONCLUDED` with timestamping and chief invigilator authentication.
 7. **Medical Re-Examination Allocation:** Assigns exam dates, time slots, examination halls, and chief invigilators for approved medical re-exam candidates.
-8. **Academic Moderation Ledger & Secrecy Vault:** Normalizes exam marks across sections, enforces statistical grading curves, and applies cryptographic moderation locks to prevent unauthorized grade manipulation.
+8. **Moderation Analytics & Guardrailed Gradebook Locking:** Evaluates cohort pass/fail distributions via `GET /api/exams/{exam_id}/moderation-analytics` and applies `raw_marks`, `moderation_delta`, and `grace_marks` within Admin's `GradingModerationPolicy` via `POST /api/exams/{exam_id}/apply-moderation`.
 
 ---
 
 ### 4.6 Role 6: Accounts Coordinator Portal (`/accounts_coordinator` — Web-First)
-1. **Institutional Fee Structure Engine (`FeeStructure`):** Configures standardized class-wise annual fee structures (Tuition Fee, Term 1, Term 2, LMS Digital Fee, Lab/Library Fee, Activity Fee) serving as the single source of truth for all billing.
-2. **Dynamic Fee Aging Days Calculation:** `days_overdue` calculates dynamically against current UTC date vs student `created_at` timestamp rather than static database integers.
-3. **3-Tier Fee Aging Ledger & Defaulter Triage:** Tracks receivables categorized into Aging Tiers (1–30 days, 31–60 days, 60+ days overdue) with 1-click bulk SMS/Email payment reminder triggers and fee waiver approvals.
-4. **Physical Counter Collection Engine:** Point-of-sale cashier modal for recording manual cash, cheque, Demand Draft, or POS card payments (`POST /api/finance/defaulters/{id}/pay`). Enforces zero-overpayment guards, auto-reconciles matching parent milestones, and generates counter receipts.
-5. **Bank Reconciliation Auto-Settlement to Defaulters:** When an online transaction is reconciled (`POST /api/finance/transactions/{id}/reconcile`), the system automatically deducts from the matching student's `FeeDefaulter` balance, marks it `Paid` upon zero balance, and clears the financial hold on exam admit cards.
-6. **Staff Payroll & LOP Deduction Engine (Maker Role):** Computes monthly institutional payroll (`POST /api/finance/payroll/batches/generate`) by cross-referencing staff attendance and approved *Loss of Pay (LOP)* leaves. Formats itemized payslips (Basic, HRA, DA, PF, PT, TDS, LOP deductions).
-7. **Granular Staff Payslip Audit Revision (`PATCH /api/finance/payroll/slips/{id}`):** When a batch is returned for revision by Admin, Accounts Coordinator can adjust individual staff payslips—updating LOP days, LOP deductions, TDS tax, special allowances, or setting disbursement status to `On Hold`—which automatically recalculates the payslip net salary and parent batch totals (`gross_total`, `total_deductions`, `net_payable`) prior to resubmission (`POST /payroll/batches/{id}/resubmit`).
-8. **Four-Eye Separation of Duties Workflow:** Submits draft payroll batches to the Principal for executive authorization. Transmits bank wire instructions only upon cryptographic Principal sign-off.
+1. **Institutional Fee Structure & Dynamic Aging Engine:** Configures `FeeStructure` milestones and calculates real-time `days_overdue` across 3-tier aging buckets (1–30d, 31–60d, 60+d).
+2. **Physical Counter Collection & Bank Reconciliation Auto-Settlement:** Counter POS payments (`POST /api/finance/defaulters/{id}/pay`) with zero-overpayment guards and online reconciliation (`POST /api/finance/transactions/{id}/reconcile`) that auto-settle `FeeDefaulter` balances and lift admit card holds.
+3. **Post-Dated Cheque (PDC) Lifecycle (`PostDatedCheque`):** Tracks incoming post-dated cheques (`GET/POST /api/finance/pdc`), marks clearances (`POST /api/finance/pdc/{id}/clear`), or processes bounces (`POST /api/finance/pdc/{id}/bounce`) with automated bounce fine assessment.
+4. **Purchase Order (PO) & Store Expenditure Settlement:** Reviews Admin-approved purchase orders and store expenditures, issuing settlements (`POST /api/finance/purchase-orders/{po_id}/issue`).
+5. **Tally XML Accounting Export:** Generates statutory accounting vouchers via `GET /api/finance/export/tally-xml` for external ERP/Tally integration.
+6. **Staff Payroll, LOP Deductions & Granular Slip Revision (`PATCH /api/finance/payroll/slips/{id}`):** Computes monthly payroll (`Maker`), adjusts individual payslip LOP/TDS/allowances during Admin revision loops with automatic batch recalculation, and resubmits (`POST /payroll/batches/{id}/resubmit`) for Principal sign-off (`Checker`).
 
 ---
 
@@ -195,11 +192,22 @@ EDU360 follows a **Role-Optimized Platform Strategy** tailored to ergonomic work
 ---
 
 ### 4.8 Role 8: Academic Coordinator Portal (`/academic_coordinator` — Web-First)
-1. **Curriculum Pacing & Syllabus Tracker:** Monitors chapter completion percentages against institutional lesson plans across all sections and grades, reading directly from the live PostgreSQL `CurriculumPacing` table.
-2. **Inter-Coordinator Exam & Syllabus Sync Protocol:** Initiates consultation meetings (`POST /api/academic/exam-sync/request`) with the Exam Coordinator when a class's syllabus delivery lags, ensuring students are not tested on untaught concepts.
-3. **PTM Faculty Attendance Audit Engine:** Monitors institutional compliance for Parent-Teacher Meetings via `GET /api/academic/ptm/faculty-attendance-summary`, tracking faculty attendance rates, completed sessions, and parent no-shows across departments.
-4. **Conflict-Free Teacher Substitution Matching:** Real-time substitution engine that detects teacher absences and recommends qualified replacement teachers, injecting proxy periods into the selected substitute's timetable without period collisions.
-5. **Student Focus Table Oversight:** Audits teacher-student recovery timetables, tracking remedial score progression and flagging chronic learning gaps to the Principal.
+1. **Curriculum Pacing, Study Materials & Academic Calendar:** Monitors chapter completion in `CurriculumPacing`, verifies institutional study materials (`/api/admin/materials/{id}/verify`), and oversees the institutional Academic Calendar (`AcademicCalendarView`).
+2. **Timetable Builder & Conflict-Free Teacher Substitution:** Builds and publishes class/teacher timetables (`/api/admin/timetable/slots`, `/publish`) via `TimetableBuilder` and injects proxy periods for absent teachers without period collisions.
+3. **Inter-Coordinator Exam Sync & Portion Lock (`POST /api/exams/schedules/{id}/trim-portion`):** Initiates `ExamSyncRequest` when syllabus lags, trims exam portions, and stamps `portion_locked=True` with `locked_portion_summary` so Exam Coordinator and Teachers stay aligned.
+4. **PTM Faculty Attendance Audit Engine:** Monitors institutional compliance via `GET /api/academic/ptm/faculty-attendance-summary`, tracking faculty attendance rates, completed sessions, and parent no-shows.
+5. **Student Focus Table Oversight:** Audits teacher-student recovery timetables, tracking remedial score progression and flagging chronic learning gaps.
+
+---
+
+### 4.9 Hybrid Modular Operations Wings (`/operation_coordinator`, `/campus_ops`, `/transport_coordinator`, `/inventory_coordinator`)
+1. **Operation Coordinator (`/operation_coordinator` — Consolidated Front-Office Role):** Reduces multi-role complexity by unifying three operational workflows in one portal:
+   - **Library Desk (`LibraryBook`, `LibraryLoan`):** Book catalog management (single & bulk CSV), student book issuance, and return tracking (`/api/campus/library/...`).
+   - **Visitor & Early-Pickup Gate Pass (`VisitorGatePass`):** Check-in/check-out visitor badge tracking (`GP-xxxx`) and verified student early-pickup outpasses (`/api/campus/visitors/...`).
+   - **Campus Ops Tasks & Escalation:** Manages assigned `AdminTask` directives and escalates exceptions via `EscalateToAdminButton`.
+2. **Shared Campus Operations Wing (`/campus_ops`):** Module-gated wing (`campus_ops` in `SchoolModuleConfig`, held by default) accessible to `admin`, `academic_coordinator`, `inventory_coordinator`, and `teacher` for library circulation, visitor passes, and library PO requests (`/api/campus-ops/...`).
+3. **Transport Coordinator Wing (`/transport_coordinator` — Hybrid Module `transport`):** Manages `BusRoute` capacity/status/monthly fees, `TransportDriver` statutory compliance (RTO fitness days, insurance expiry, PSV badge, PCC, medical fitness, verified attendant), student route assignment, and parent route change requests (`/api/transport/...`).
+4. **Inventory & Campus Store Wing (`/inventory_coordinator` — Hybrid Module `inventory`):** Manages lab/IT assets, reorder-level low-stock alerts, `StoreVendor` registry, `StudentKitIssue` (uniform/book kits billed directly to student fee ledger), `StoreExpenditure` settlement requests, and `TeacherEquipmentRequest` fulfillment/escalation (`/api/inventory/...`).
 
 ---
 
@@ -212,12 +220,14 @@ EDU360 follows a **Role-Optimized Platform Strategy** tailored to ergonomic work
 │ 5.1 Auto-Class Att │ 5.2 SpeedGrader    │ 5.3 PTM Full Loop  │ 5.4 Dual Exit TC        │
 ├────────────────────┼────────────────────┼────────────────────┼─────────────────────────┤
 │ 5.5 Batch Exam &   │ 5.6 Four-Eye Staff │ 5.7 Administrative │ 5.8 Inter-Coord Exam    │
-│     Admit Card Gate│     Payroll & LOP  │     Override State │     Syllabus Sync       │
+│     Admit Card Gate│     Payroll & LOP  │     Override State │     Sync & Portion Lock │
 ├────────────────────┴────────────────────┴────────────────────┴─────────────────────────┤
 │ 5.9 Medical Re-Exam Protocol (Parent -> Admin -> Exam Coordinator)                     │
 ├────────────────────────────────────────────────────────────────────────────────────────┤
 │ 5.10 4-Tier Live Gatekeeper & Session Auto-Lock (Real T0 WebRTC Attendance)            │
 │ 5.11 Four-Eye Payroll Audit Revision Loop (Admin Reject -> Slip Patch -> Resubmit)     │
+│ 5.12 Universal Staff Escalation & Admin Directive Assignment Loop                      │
+│ 5.13 Hybrid Module Gating, Grading Policy Moderation & PDC/PO Financial Workflows      │
 └────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -651,19 +661,85 @@ sequenceDiagram
 
 ---
 
+### 5.12 Universal Staff Escalation & Admin Directive Assignment Loop
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Staff as Coordinator / Teacher
+    participant UI as EscalateToAdminButton
+    participant API as FastAPI Backend
+    participant DB as PostgreSQL DB
+    actor Admin as Principal / Super Admin
+    actor Target as Assigned Coordinator / Teacher
+
+    Staff->>UI: Clicks "Escalate to Admin" (Selects Preset / Reason, Priority: Red/Orange)
+    UI->>API: POST /api/admin/escalations (source_role, escalation_type, entity_ref)
+    API->>DB: INSERT INTO triage_alerts (category='escalations', resolved=FALSE)
+    API->>Admin: Dispatches High-Priority Notification to Admin Escalations Inbox
+    Admin->>API: POST /api/admin/triage/{alert_id}/assign-task (target_role, instruction)
+    API->>DB: INSERT INTO admin_tasks (assigned_to_role=target_role)
+    API->>DB: UPDATE triage_alerts SET assigned_task_id=task.id, assigned_to_role=target_role
+    API->>Target: Notification + Directive appears in AssignedDirectivesPanel
+    Target->>API: Completes assigned AdminTask
+    API->>DB: UPDATE admin_tasks SET status='Completed' -> Auto-resolves linked TriageAlert
+```
+
+| Step | Actor / System | Rule / Action Executed | System Output & State Transition |
+| :---: | :--- | :--- | :--- |
+| **Step 1** | Staff / Coordinator | Triggers `EscalateToAdminButton` (or `POST /api/remedial/{id}/escalate`). | Persists `TriageAlert` (`category='escalations'`) with `source_role` and `entity_ref`; alerts Admin. |
+| **Step 2** | Principal / Admin | Reviews escalation in Priority Triage Inbox and assigns directive to a target role. | Creates `AdminTask` linked via `assigned_task_id` on `TriageAlert`. |
+| **Step 3** | Target Role | Views directive in `AssignedDirectivesPanel` and executes resolution. | Completing the task automatically resolves the parent `TriageAlert`. |
+
+---
+
+### 5.13 Hybrid Module Gating, Grading Policy Moderation & PDC/PO Financial Workflows
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Admin as Principal / Super Admin
+    participant API as FastAPI Backend
+    participant DB as PostgreSQL DB
+    actor Exam as Exam / Academic Coord
+    actor Accounts as Accounts Coordinator
+
+    Admin->>API: PATCH /api/admin/modules/campus_ops (enabled=TRUE)
+    API->>DB: UPDATE school_module_configs SET enabled=TRUE
+    Admin->>API: PUT /api/admin/grading-policies (class_group='Classes 6-8', max_grace=3, max_cohort_pct=5.0)
+    API->>DB: UPSERT grading_moderation_policies
+    Exam->>API: POST /api/exams/schedules/{id}/trim-portion (locked_portion_summary)
+    API->>DB: UPDATE exam_schedules SET portion_locked=TRUE, academic_clearance=TRUE
+    Exam->>API: POST /api/exams/{exam_id}/apply-moderation (raw_marks -> moderation_delta + grace_marks)
+    API->>DB: Enforce GradingModerationPolicy guardrails & persist moderated marks
+    Accounts->>API: POST /api/finance/pdc/{id}/clear (or /bounce with bounce_fine)
+    Accounts->>API: POST /api/finance/purchase-orders/{po_id}/issue (after Admin approval)
+    API->>DB: Update PDC / PO ledger & export Tally XML (/api/finance/export/tally-xml)
+```
+
+| Step | Actor / System | Rule / Action Executed | System Output & State Transition |
+| :---: | :--- | :--- | :--- |
+| **Step 1** | Principal / Admin | Toggles hybrid modules (`SchoolModuleConfig`) and configures `GradingModerationPolicy`. | Dynamically activates/holds wings (`/campus_ops`) and locks class-tier grading guardrails. |
+| **Step 2** | Academic & Exam | Academic trims/locks exam portion (`portion_locked=TRUE`); Exam applies guardrailed moderation. | Exam papers align to taught units; cohort moderation remains within Principal limits. |
+| **Step 3** | Accounts & Admin | Tracks PDC clear/bounce fines, settles Admin-approved POs, and exports Tally XML. | Full statutory financial reconciliation across fees, cheques, and campus store POs. |
+
+---
+
 ## 6. UI/UX Screen Checklist (Figma Design Specifications)
 
 | Portal / Module | Primary Device | Core Screens Required in Figma |
 | :--- | :--- | :--- |
-| **Super Admin / Principal Console** | Web (Desktop 1080p+) | 1. **Priority Command Center** (Red/Orange/Green Triage with Purged Inactive Categories)<br>2. **Single-Pass SIS Onboarding Modal** (Sequential Roll No, Milestone Seed, Sibling Link)<br>3. **Administrative Override Console** (Student Leave, Task SLA, and Exam Override Modals)<br>4. **Four-Eye Payroll Authorization Modal** (Batch Net Summary, LOP Deductions, Sign-Off)<br>5. **Medical Re-Exam Adjudication Queue** (Document Viewer, Approval Remarks)<br>6. **SIS Directory & Document Vault** (Admin-Only Edit & Re-upload Lock) |
-| **Academic Coordinator Portal** | Web (Desktop/Laptop) | 1. **Curriculum Pacing Matrix** (Live PostgreSQL Subject Progress & Lag Gauges)<br>2. **Inter-Coordinator Exam Sync Modal** (Syllabus Lag Alert & Resolution Request)<br>3. **PTM Faculty Attendance Audit Board** (Faculty Adherence Rates, Completed Conferences)<br>4. **Teacher Substitution Recommender** (Conflict-Free Period Matcher Grid) |
-| **Exam Coordinator Portal** | Web (Desktop/Laptop) | 1. **Atomic Batch Class Exam Scheduler** (Multi-Slot Term Series Builder Grid)<br>2. **Inter-Coordinator Exam Sync Resolver** (Postpone Exam, Trim Cut-Off)<br>3. **Medical Re-Exam Scheduling Board** (Hall & Invigilator Deployment)<br>4. **Dynamic Admit Card Generator & Financial Hold Modal**<br>5. **Dynamic Surveillance Cockpit** (Class-Specific Surveillance Room Channels) |
-| **Accounts Coordinator Portal** | Web (Desktop/Laptop) | 1. **Institutional Fee Structure Configurator** (`FeeStructure` Annual & Term Matrix)<br>2. **Dynamic 3-Tier Fee Aging Ledger** (Real-Time Overdue Days & Defaulter Triage)<br>3. **Physical Counter Collection Modal** (Zero-Overpayment Guard, Cash/POS Receipt)<br>4. **Online Bank Transaction Ledger** (Auto-Settlement to Defaulter Balance & Clearance)<br>5. **Monthly Staff Payroll Engine** (Maker Batch Builder, LOP Deduction Calculator) |
-| **Admissions Coordinator Portal** | Web (Desktop/Laptop) | 1. **24/7 AI Chatbot Ingestion CRM** (Live Lead Triage & Qualification Funnel)<br>2. **Follow-Up Call Tracker** (Call Outcome Notes & SLA Reminder Queue)<br>3. **Single-Click SIS Conversion Modal** (Sibling Discount 15%, Bus Route, Auto-Invoice)<br>4. **Secondary Student Dossier Form** (Emergency Contacts, Languages, Ambitions) |
-| **Teacher Portal** | Web (Desktop/Laptop) | 1. **Teacher Home Dashboard** (Active Period Ticker, Attendance Roster, Invigilation Sync)<br>2. **Homework Assignment Modal** (Dual Fan-out to Student Cohort and Parents)<br>3. **Morning Absence Alert Trigger** (Instant Critical Push Alert with Leave Deep-link)<br>4. **Curriculum Lesson Check-Off Modal** (Units Completed, Lesson Title, Pacing Sync)<br>5. **Split-Screen SpeedGrader Studio** (Document Canvas Left, Weighted Rubric Right)<br>6. **PTM Attendance & Summary Notes Modal** (Completed, Absent, Meeting Notes) |
-| **Student Portal** | Web (Desktop/Laptop) | 1. **Student Home Dashboard** (Moving Event Banner, Period Ticker, Attendance Summary)<br>2. **Live Classroom Cockpit & Video Library** (LiveKit Stream, Notes Viewer)<br>3. **Dynamic Admit Card Modal** (Hall Name, Seat Number, Financial Hold Banner, QR Code)<br>4. **Medical Re-Exam Admit Card Viewer** (Rescheduled Venue & Timing Instructions)<br>5. **Homework Vault & Submission Dropzone** (Camera Upload, SpeedGrader Feedback)<br>6. **Secondary Profile Form** (Student-Only Access to Extracurricular Details) |
-| **Parent Application** | Mobile App (Android/iOS) | 1. **Parent Home Dashboard** (Top Moving Banner Sliders & Multi-Student Switcher)<br>2. **High-Signal Alert Center** (Morning Absence Alert, Homework Deadline Warnings)<br>3. **Dynamic Child Admit Card Viewer** (Exam Schedule, Hall Seating, Instructions)<br>4. **Medical Re-Exam Petition Modal** (Subject Selection & Medical Certificate Upload)<br>5. **PTM Closed-Loop Modal** (15-Min Grid with 5-Min Timer, Cancellation with Reason)<br>6. **Authentic QR Code Fee Checkout** (1-Click UPI/Card Payment & PDF Receipts) |
-| **Cross-Cutting Global** | All Devices / Portals | 1. **In-App Notification Center** (Sound Alerts, Unread Badges, Action Deep-Links)<br>2. **Dynamic ClockProvider Ticker** (30-Second Timetable & Exam Lifecycle Clock) |
+| **Super Admin / Principal Console** | Web (Desktop 1080p+) | 1. **Priority Command Center & Escalations Inbox** (Red/Orange/Green Triage + Assign-to-Task Modal)<br>2. **Hybrid Module Entitlements Matrix** (`SchoolModuleConfig` Enable/Hold Toggles)<br>3. **Grading & Moderation Policy Configurator** (Class-Tier Pass %, Grace Marks, Cohort Limits)<br>4. **Single-Pass & Bulk CSV SIS Onboarding Modal** (`BulkCsvModal` for Students & Routes)<br>5. **Administrative Override Console & Payroll Checker** (Slip Revision Request & Sign-Off)<br>6. **Exit Clearance & Rollback Vault** (Dynamic `#TC-xxxx-REG` + Revert to Active) |
+| **Academic Coordinator Portal** | Web (Desktop/Laptop) | 1. **Curriculum Pacing Matrix & Study Materials Vault** (`StudyMaterialsVault` + Verification)<br>2. **Timetable Builder & Academic Calendar** (`TimetableBuilder` + `AcademicCalendarView`)<br>3. **Inter-Coordinator Exam Sync & Portion Lock Modal** (Trim Portion & Lock Summary)<br>4. **PTM Faculty Attendance Audit & Teacher Substitution Recommender** |
+| **Exam Coordinator Portal** | Web (Desktop/Laptop) | 1. **Atomic Batch Class Exam Scheduler** (Portion-Locked Schedule Integration)<br>2. **Moderation Analytics & Guardrailed Gradebook** (Raw vs Grace vs Cohort Moderation)<br>3. **Dynamic Surveillance Cockpit** (Local MediaPipe Proctoring + Proctor Analysis Sheet)<br>4. **Dynamic Admit Card Generator, Financial Hold & Medical Re-Exam Board** |
+| **Accounts Coordinator Portal** | Web (Desktop/Laptop) | 1. **Institutional Fee Structure & 3-Tier Fee Aging Ledger**<br>2. **Post-Dated Cheque (PDC) Clear/Bounce Manager** (`PostDatedCheque` + Bounce Fines)<br>3. **Purchase Order (PO) & Store Expenditure Settlement Queue** + **Tally XML Export**<br>4. **Monthly Staff Payroll Engine & Payslip Line-Item Revision Drawer** (`PATCH /payroll/slips/{id}`) |
+| **Admissions Coordinator Portal** | Web (Desktop/Laptop) | 1. **24/7 AI Chatbot Ingestion CRM** (Live Lead Triage & Qualification Funnel)<br>2. **Scheduled Follow-Up Queue Card** (`AdmissionFollowup` Reminder Queue & Call Outcomes)<br>3. **Single-Click SIS Conversion Modal** (Sibling Discount 15%, Bus Route, Auto-Invoice)<br>4. **Secondary Student Dossier Form** (Emergency Contacts, Languages, Ambitions) |
+| **Operation Coordinator & Campus Ops** | Web (Desktop/Laptop) | 1. **Library Books & Loan Circulation Desk** (`LibraryBook`, `LibraryLoan`, Bulk CSV)<br>2. **Visitor & Early-Pickup Gate Pass Console** (`VisitorGatePass` Badge `GP-xxxx`)<br>3. **Campus Ops Tasks & Escalate-to-Admin Drawer** (Module-Gated via `SchoolModuleConfig`) |
+| **Transport & Inventory Wings (Hybrid)**| Web (Desktop/Laptop) | 1. **Fleet Compliance & Driver Verification Board** (RTO, Insurance, PSV, PCC, Medical)<br>2. **Parent Transport Change Request Queue** (`ParentTransportChangePanel`)<br>3. **Store Kit Issuance & Teacher Equipment Queue** (`StudentKitIssue`, `TeacherEquipmentRequest`) |
+| **Teacher Portal** | Web (Desktop/Laptop) | 1. **Scoped Teacher Cockpit** (Class Teacher vs Subject Teacher via `/me/scope` + Day Timetable)<br>2. **Live Lecture 4-Tier Gatekeeper Cockpit** (Allow Critical / Deny Absent / Auto-Lock)<br>3. **Multi-Page SpeedGrader Studio & Missing HW Reminder Trigger**<br>4. **Remedial Excuse/Escalate Controls & Universal Escalate-to-Admin Modal** |
+| **Student Portal** | Web (Desktop/Laptop) | 1. **Student Home Dashboard & Study Materials Vault**<br>2. **Live Classroom Cockpit with Gatekeeper Lobby & Session Lock Screen**<br>3. **Dynamic Admit Card Modal & Online Exam Modal** (Local MediaPipe Proctoring)<br>4. **Multi-Page Homework Vault & Secondary Profile Form** |
+| **Parent Application** | Mobile App (Android/iOS) | 1. **Parent Home Dashboard** (Moving Banner Sliders & Multi-Student Switcher)<br>2. **High-Signal Alert Center** (Morning Absence, Missing HW Reminders, Gatekeeper Lockout)<br>3. **Dynamic Child Admit Card, Medical Re-Exam Petition & Transport Change Request**<br>4. **PTM Closed-Loop Modal & Authentic QR Code Fee Checkout** |
+| **Cross-Cutting Global** | All Devices / Portals | 1. **In-App Notification Center** (Sound Alerts, Unread Badges, Action Deep-Links)<br>2. **Navbar Self-Service Change Password Modal** (`/api/auth/change-password`)<br>3. **Dynamic ClockProvider Ticker** (30-Second Timetable & Exam Lifecycle Clock) |
 
 ---
 
@@ -694,7 +770,8 @@ sequenceDiagram
 | :--- | :--- | :--- | :---: |
 | **Milestone 1: Core SIS, Security & Governance** | Weeks 1–5 | • Cryptographic Role-Based Auth (HMAC tokens + scoped role guards)<br>• Central Student Information System (SIS) Profile Engine<br>• Admin-Only Document Vault security lockdown<br>• Admissions CRM Inquiry Funnel & Sibling Linking (15% waiver)<br>• 3-Tier Fee Aging Ledger & Counter Cashier Modal with overpayment guards<br>• Staff Payroll Engine with Four-Eye Principal Authorization<br>• Dual-Signature Student Exit / Transfer Certificate (TC) Clearance | **Completed** |
 | **Milestone 2: Classroom, Grading, Exams & App** | Weeks 6–10 | • Live Online Classes via embedded LiveKit WebRTC cluster<br>• 10-Minute Automated Attendance Engine via webhooks<br>• Period-Wise Granular Subject Attendance Ledger with leave sync<br>• Student Homework Upload with mobile camera compression<br>• Teacher SpeedGrader Studio with browser-based canvas annotations<br>• Atomic Batch Class Examination Scheduling & Dynamic Admit Cards<br>• Parent Mobile Portal with Moving Banner Sliders & Bus Radar<br>• PTM Slot Concurrency Row Locks (`SELECT ... FOR UPDATE`) | **Completed** |
-| **Milestone 3: Cross-Role Hardening & Live Pilot**| Weeks 11–14 | • Atomic Single-Pass SIS Onboarding (`_next_sequential_roll_no` + Milestone Seeding)<br>• Automated Morning Absence Alert with Excused Leave Deep-Link<br>• Homework Dual Notification Fan-Out to Students and Parents<br>• Conflict-Free Substitution Proxy Timetable Injection<br>• Financial Fee Hold Gating on Admit Cards & Bank Reconcile Auto-Settlement<br>• Admin Red/Orange/Green Priority Action Triage Engine (Purged Inactive Categories)<br>• Administrative Override & Governance Engine (5 Concrete Domains)<br>• Inter-Coordinator Exam & Curriculum Pacing Sync Protocol (`ExamSyncRequest`)<br>• Medical Re-Examination Lifecycle (`ReExamRequest`)<br>• PTM Closed-Loop Attendance & Meeting Summary Notes Delivery<br>• Multi-Student Family Account Switching on Parent Portal<br>• In-App Real-Time Notification Center with targeted user-id routing & sound alerts<br>• Production Pilot School Onboarding & Benchmark Security Audits | **Active Baseline** |
+| **Milestone 3: Cross-Role Hardening & Live Pilot**| Weeks 11–14 | • Atomic Single-Pass SIS Onboarding (`_next_sequential_roll_no` + Milestone Seeding)<br>• Automated Morning Absence Alert with Excused Leave Deep-Link<br>• Homework Dual Notification Fan-Out to Students and Parents<br>• Conflict-Free Substitution Proxy Timetable Injection<br>• Financial Fee Hold Gating on Admit Cards & Bank Reconcile Auto-Settlement<br>• Admin Red/Orange/Green Priority Action Triage Engine & Administrative Override Engine<br>• Inter-Coordinator Exam & Curriculum Pacing Sync Protocol (`ExamSyncRequest`)<br>• Medical Re-Examination Lifecycle (`ReExamRequest`) & PTM Closed-Loop Notes<br>• 4-Tier Live WebRTC Gatekeeper & Auto-Lock Engine (`T0` Telemetry)<br>• Four-Eye Payroll Audit Revision Loop (`PATCH /payroll/slips/{id}`) & Exit Clearance Rollback | **Completed** |
+| **Milestone 4: Hybrid Modularity & Escalations** | Weeks 15–18 | • Hybrid School Module Feature Gating (`SchoolModuleConfig`: 7 toggleable wings)<br>• Consolidated `operation_coordinator` Portal & Shared `/campus_ops` Wing (Library & Gate Pass)<br>• Universal Staff Escalation System (`POST /api/admin/escalations`) & Triage-to-Task Delegation<br>• Role Complexity Reduction (`TeacherClassAssignment` Class vs Subject Teacher Scoping)<br>• Exam Portion Lock & Trim (`portion_locked`), Hardened Exam RBAC & `GradingModerationPolicy`<br>• Local MediaPipe AI Proctoring Assets & Proctor Analysis Sheets<br>• Post-Dated Cheques (`PostDatedCheque`), PO Settlement Flow & Tally XML Export<br>• Modular Transport Compliance & Store Kit/Equipment Extensions<br>• Timetable Builder, Study Materials Vault, Bulk CSV Onboarding & Self-Service Password Reset | **Active Baseline** |
 
 ---
 

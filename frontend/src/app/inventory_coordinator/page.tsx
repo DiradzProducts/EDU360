@@ -31,19 +31,39 @@ import {
   History,
   Sliders,
   Check,
-  AlertCircle
+  AlertCircle,
+  Trash2
 } from 'lucide-react';
 import { Footer } from '@/components/footer';
+import { BulkCsvModal } from '@/components/bulk-csv-modal';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { EscalateToAdminButton, AssignedDirectivesPanel } from '@/components/escalate-to-admin-button';
 import { AdminTask, InventoryRecord, PurchaseOrderItem, AssetCustodyLogItem } from '@/lib/types';
-import { exportToCsv, printDossierReport } from '@/lib/export-utils';
+import { exportToCsv } from '@/lib/export-utils';
+import { InventoryStoreExtensions, TeacherEquipmentRequestsQueue } from '@/components/inventory-store-extensions';
 
-type InventoryTab = 'tasks' | 'lab_store' | 'hardware' | 'custody' | 'vendor_orders';
+type InventoryTab = 'overview' | 'tasks' | 'catalog' | 'uniforms_books' | 'custody' | 'vendor_orders';
 
 export default function InventoryCoordinatorPage() {
   const { user } = useAuth();
-  const [activeTab, setActiveTab] = useState<InventoryTab>('lab_store');
+  const [activeTab, setActiveTab] = useState<InventoryTab>('overview');
+  const [catalogCategory, setCatalogCategory] = useState<'All' | 'Lab' | 'IT' | 'Sports'>('All');
+  const [catalogSearch, setCatalogSearch] = useState('');
+  const [showAddItemModal, setShowAddItemModal] = useState(false);
+  const [editingBufferItemId, setEditingBufferItemId] = useState<number | null>(null);
+  const [editingBufferValue, setEditingBufferValue] = useState<number>(5);
+  const [newItemForm, setNewItemForm] = useState({
+    asset_tag: '',
+    name: '',
+    category: 'Lab Consumable',
+    sub_category: 'General Store',
+    location: 'Main Store Rack 1',
+    total_stock: 20,
+    reorder_level: 5,
+    unit_of_measure: 'Units',
+    unit_cost: 250,
+  });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -54,6 +74,7 @@ export default function InventoryCoordinatorPage() {
   const [inventory, setInventory] = useState<InventoryRecord[]>([]);
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderItem[]>([]);
   const [custodyLogs, setCustodyLogs] = useState<AssetCustodyLogItem[]>([]);
+  const [vendors, setVendors] = useState<Array<{ id: number; name: string; category: string }>>([]);
 
   // Filters
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -67,6 +88,7 @@ export default function InventoryCoordinatorPage() {
   const [showRequisitionModal, setShowRequisitionModal] = useState(false);
   const [showCheckoutModal, setShowCheckoutModal] = useState(false);
   const [showReturnModal, setShowReturnModal] = useState(false);
+  const [showBulkStockCsv, setShowBulkStockCsv] = useState(false);
   const [verifyingPO, setVerifyingPO] = useState<PurchaseOrderItem | null>(null);
 
   // Action Target Items
@@ -119,16 +141,21 @@ export default function InventoryCoordinatorPage() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [tRes, invRes, poRes, custRes] = await Promise.all([
+      const [tRes, invRes, poRes, custRes, vRes] = await Promise.all([
         api.getAdminTasks('inventory'),
         api.getInventory(),
         api.getPurchaseOrders(),
-        api.getCustodyLogs()
+        api.getCustodyLogs(),
+        api.getStoreVendors(),
       ]);
-      setTasks(tRes);
+      setTasks((tRes || []).filter(t => !t.domain || t.domain.toLowerCase() === 'inventory'));
       setInventory(invRes);
       setPurchaseOrders(poRes);
       setCustodyLogs(custRes);
+      setVendors(Array.isArray(vRes) ? vRes : []);
+      if (vRes?.length && reqVendor === 'Apex Scientific Co.') {
+        setReqVendor(vRes[0].name);
+      }
     } catch (err) {
       console.error('Failed to load inventory data', err);
     } finally {
@@ -137,8 +164,38 @@ export default function InventoryCoordinatorPage() {
   };
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const tabParam = new URLSearchParams(window.location.search).get('tab');
+      if (tabParam === 'lab_store' || tabParam === 'hardware') {
+        setActiveTab('catalog');
+      } else if (tabParam && ['overview', 'tasks', 'catalog', 'uniforms_books', 'custody', 'vendor_orders'].includes(tabParam)) {
+        setActiveTab(tabParam as InventoryTab);
+      }
+    }
     loadData();
   }, []);
+
+  const handleCreateInventoryItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api.createInventoryItem({
+        ...newItemForm,
+        available_stock: newItemForm.total_stock,
+        issued_count: 0,
+        damaged_count: 0,
+        condition: newItemForm.total_stock <= newItemForm.reorder_level ? 'Low Buffer' : 'Optimal',
+      });
+      triggerToast(`Added "${newItemForm.name}" to Store Catalog ✓`);
+      setShowAddItemModal(false);
+      setNewItemForm({
+        asset_tag: '', name: '', category: 'Lab Consumable', sub_category: 'General Store',
+        location: 'Main Store Rack 1', total_stock: 20, reorder_level: 5, unit_of_measure: 'Units', unit_cost: 250,
+      });
+      loadData();
+    } catch (err: any) {
+      triggerToast(err?.message || 'Failed to add inventory item');
+    }
+  };
 
   // Handlers: Tasks
   const handleUpdateTaskStatus = async (taskId: number, newStatus: string) => {
@@ -184,17 +241,38 @@ export default function InventoryCoordinatorPage() {
   // Handlers: Stock Adjustment
   const handleAdjustStockSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedItem) return;
+    if (!selectedItem || adjustDelta === 0) {
+      triggerToast('⚠️ Please enter a non-zero adjustment quantity.');
+      return;
+    }
     try {
       await api.adjustInventoryStock(selectedItem.id, adjustDelta, adjustReason, adjustNotes);
-      triggerToast(`Stock updated for ${selectedItem.name} (${adjustDelta > 0 ? `+${adjustDelta}` : adjustDelta} ${selectedItem.unit_of_measure || 'Units'})`);
+      const isBreakage = adjustReason.toLowerCase().includes('breakage') || adjustReason.toLowerCase().includes('damage');
+      triggerToast(
+        isBreakage && adjustDelta < 0
+          ? `Logged ${Math.abs(adjustDelta)} ${selectedItem.unit_of_measure || 'Units'} to Broken/Damaged count for ${selectedItem.name} ✓`
+          : `Stock updated for ${selectedItem.name} (${adjustDelta > 0 ? `+${adjustDelta}` : adjustDelta} ${selectedItem.unit_of_measure || 'Units'}) ✓`
+      );
       setShowAdjustModal(false);
       setSelectedItem(null);
       loadData();
-    } catch (err) {
-      triggerToast('Stock adjustment processed.');
-      setShowAdjustModal(false);
-      loadData();
+    } catch (err: any) {
+      triggerToast(`⚠️ ${err?.message || 'Unable to adjust stock. Check available or issued quantities.'}`);
+    }
+  };
+
+  const handleDeleteCatalogItem = async (item: InventoryRecord) => {
+    if ((item.issued_count ?? 0) > 0) {
+      triggerToast(`⚠️ Cannot delete "${item.name}" while ${item.issued_count} unit(s) are issued in custody.`);
+      return;
+    }
+    if (!window.confirm(`Delete "${item.name}" (${item.asset_tag}) from inventory catalog?`)) return;
+    try {
+      const res = await api.deleteInventoryItem(item.id);
+      setInventory((prev) => prev.filter((i) => i.id !== item.id));
+      triggerToast(res?.message || `Deleted "${item.name}" from inventory catalog ✓`);
+    } catch (err: any) {
+      triggerToast(`⚠️ ${err?.message || 'Failed to delete inventory item.'}`);
     }
   };
 
@@ -311,18 +389,6 @@ export default function InventoryCoordinatorPage() {
     triggerToast('Inventory ledger exported to CSV.');
   };
 
-  const handlePrintDossier = () => {
-    const headers = ['Tag', 'Asset Name', 'Category', 'Stock Available', 'Reorder Buffer', 'Storage Location', 'AMC Validity'];
-    const rows = inventory.map(i => [i.asset_tag, i.name, i.category, `${i.available_stock ?? i.total_stock} ${i.unit_of_measure || ''}`, `${i.reorder_level} ${i.unit_of_measure || ''}`, i.location, i.amc_valid_until || 'N/A']);
-    printDossierReport(
-      'Campus Asset & Material Inventory Dossier',
-      'Laboratory Chemicals, Smart Classroom Hardware, Sports Goods and Central Store Audit Register',
-      'Asset & Store Directorate — Mrs. Shalini Rao',
-      headers,
-      rows
-    );
-  };
-
   // Filtered views
   const filteredTasks = tasks.filter(t => statusFilter === 'all' || t.status === statusFilter);
   const labItems = inventory.filter(i => i.category === 'Lab Consumable' || i.category === 'Lab Equipment' || i.category.toLowerCase().includes('lab'));
@@ -422,10 +488,11 @@ export default function InventoryCoordinatorPage() {
               </span>
             )}
             {[
-              { id: 'lab_store', label: 'Lab Stores & Reagents', icon: Boxes, badge: lowBufferCount > 0 ? `${lowBufferCount} Reorder` : 'Safe', badgeType: lowBufferCount > 0 ? 'rose' : 'emerald' },
-              { id: 'hardware', label: 'Smart AV & Hardware', icon: Wrench, badge: `${hardwareItems.length} Assets`, badgeType: 'blue' },
-              { id: 'custody', label: 'Daily Custody & Loans', icon: ClipboardList, badge: `${activeLoansCount} Active`, badgeType: 'amber' },
-              { id: 'vendor_orders', label: 'Vendor POs & GRN', icon: Truck, badge: `${purchaseOrders.filter(p => p.status === 'Issued').length} Inward`, badgeType: 'teal' },
+              { id: 'overview', label: 'Overview Dashboard', icon: Sliders },
+              { id: 'catalog', label: 'Stock & Asset Catalog', icon: Boxes, badge: lowBufferCount > 0 ? `${lowBufferCount} Low` : 'Optimal', badgeType: lowBufferCount > 0 ? 'rose' : 'emerald' },
+              { id: 'uniforms_books', label: 'Uniforms & Book Kits', icon: Boxes },
+              { id: 'custody', label: 'Equipment Checkout & Requests', icon: ClipboardList, badge: `${activeLoansCount} Out`, badgeType: 'amber' },
+              { id: 'vendor_orders', label: 'Vendors, POs & Store Bills', icon: Truck, badge: `${purchaseOrders.filter(p => p.status === 'Issued').length} GRN`, badgeType: 'teal' },
               { id: 'tasks', label: 'Store Tasks & SLAs', icon: Layers, badge: `${tasks.filter(t => t.status !== 'Completed').length} Open`, badgeType: 'slate' },
             ].map(item => {
               const Icon = item.icon;
@@ -489,39 +556,6 @@ export default function InventoryCoordinatorPage() {
 
       {/* ── Main Canvas ── */}
       <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 space-y-6">
-        {/* Module On Hold Notice for Online Schooling */}
-        <div className="rounded-3xl border-2 border-dashed border-teal-300 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30 p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xs">
-          <div className="flex items-start gap-4">
-            <div className="h-12 w-12 rounded-2xl bg-teal-100 dark:bg-teal-900/60 text-teal-700 dark:text-teal-300 flex items-center justify-center shrink-0 border border-teal-200 dark:border-teal-700 text-xl font-bold">
-              ⏸️
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-teal-200 dark:bg-teal-900 text-teal-900 dark:text-teal-200">
-                  Module On Hold
-                </span>
-                <span className="text-xs font-bold text-teal-800 dark:text-teal-300">
-                  Online Schooling Platform Active
-                </span>
-              </div>
-              <h3 className="text-base font-black text-slate-900 dark:text-white mt-1">
-                Physical Inventory &amp; Lab Store Operations Suspended
-              </h3>
-              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 max-w-2xl leading-relaxed">
-                EDU360 is currently operating as an online schooling platform. Physical lab apparatus stock, sports equipment inventory, physical procurement orders, and hardware asset custody checks have been put on hold.
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <a
-              href="/admin"
-              className="rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 px-4 py-2 text-xs font-bold hover:bg-slate-800 transition-colors shadow-xs"
-            >
-              Go to Admin Portal
-            </a>
-          </div>
-        </div>
-
         {/* Top Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
           <div className="flex items-center gap-3">
@@ -540,313 +574,492 @@ export default function InventoryCoordinatorPage() {
                 <span className="text-xs text-slate-500 dark:text-slate-400">Science Labs, Classroom IT &amp; Sports Depot</span>
               </div>
               <h1 className="text-xl font-black text-slate-900 dark:text-white mt-1">
-                Material Inventory &amp; Custody Console
+                School Store &amp; Inventory Management
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Science reagent buffers, smart classroom hardware, daily teacher checkouts, and accounts procurement matching.
+                Lab reagents, smart classroom assets, uniform &amp; book distribution, teacher requests, and vendor POs.
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            <button
-              onClick={handleExportCsv}
-              className="flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-xs cursor-pointer"
-            >
-              <Download className="h-3.5 w-3.5 text-teal-600" />
-              <span>Export CSV</span>
-            </button>
-            <button
-              onClick={handlePrintDossier}
-              className="flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-xs cursor-pointer"
-            >
-              <Printer className="h-3.5 w-3.5 text-teal-600" />
-              <span>Print Dossier</span>
-            </button>
-            <button
-              onClick={() => setShowCheckoutModal(true)}
-              className="flex items-center gap-1.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-100 px-3.5 py-2 text-xs font-bold transition-all shadow-xs cursor-pointer"
-            >
-              <ClipboardList className="h-3.5 w-3.5 text-teal-400 dark:text-teal-600" />
-              <span>Issue Loan</span>
-            </button>
-            <button
-              onClick={() => setShowRequisitionModal(true)}
-              className="flex items-center gap-1.5 rounded-xl bg-[var(--primary)] hover:opacity-95 text-white shadow-sm shadow-[var(--primary)]/20 px-4 py-2 text-xs font-bold transition-all shadow-sm cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>Requisition PO</span>
-            </button>
+            {activeTab === 'catalog' && (
+              <>
+                <button
+                  onClick={() => setShowAddItemModal(true)}
+                  className="flex items-center gap-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white px-3 py-2 text-xs font-bold shadow-xs cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Add New Item</span>
+                </button>
+                <button
+                  onClick={() => setShowBulkStockCsv(true)}
+                  className="flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-xs cursor-pointer"
+                >
+                  <span>Bulk Import CSV</span>
+                </button>
+              </>
+            )}
+            {(activeTab === 'overview' || activeTab === 'catalog') && (
+              <button
+                onClick={handleExportCsv}
+                className="flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-xs cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5 text-teal-600" />
+                <span>Export CSV</span>
+              </button>
+            )}
+            {(activeTab === 'catalog' || activeTab === 'custody') && (
+              <button
+                onClick={() => setShowCheckoutModal(true)}
+                className="flex items-center gap-1.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-100 px-3.5 py-2 text-xs font-bold transition-all shadow-xs cursor-pointer"
+              >
+                <ClipboardList className="h-3.5 w-3.5 text-teal-400 dark:text-teal-600" />
+                <span>Checkout Asset</span>
+              </button>
+            )}
+            {(activeTab === 'overview' || activeTab === 'catalog' || activeTab === 'vendor_orders') && (
+              <button
+                onClick={() => {
+                  if (!selectedItem && inventory.length > 0) {
+                    const low = inventory.find(i => (i.available_stock ?? i.total_stock) <= i.reorder_level);
+                    const target = low || inventory[0];
+                    setSelectedItem(target);
+                    setReqUnitPrice(target.unit_cost || 320);
+                  }
+                  setShowRequisitionModal(true);
+                }}
+                className="flex items-center gap-1.5 rounded-xl bg-[var(--primary)] hover:opacity-95 text-white shadow-sm shadow-[var(--primary)]/20 px-4 py-2 text-xs font-bold transition-all shadow-sm cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Requisition PO</span>
+              </button>
+            )}
           </div>
         </div>
 
-        {/* ── Top Hero KPI Strip ── */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div 
-            onClick={() => setActiveTab('lab_store')}
-            className="bg-white dark:bg-[#0F172A] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all cursor-pointer group flex flex-col justify-between"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Reorder Alarms</span>
-              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${lowBufferCount > 0 ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200' : 'bg-emerald-100 text-emerald-700'}`}>
-                {lowBufferCount > 0 ? `${lowBufferCount} Critical` : 'Safe'}
-              </span>
-            </div>
-            <div className="my-2">
-              <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">{lowBufferCount} Triggered</div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium mt-0.5">Chemistry HCl 35% Below Minimum Buffer</p>
-            </div>
-            <div className="text-xs font-semibold text-teal-600 dark:text-teal-400 group-hover:translate-x-0.5 transition-transform flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800/80">
-              <span>Inspect Lab Buffers</span>
-              <ArrowRight className="h-3.5 w-3.5" />
-            </div>
-          </div>
+        <AssignedDirectivesPanel
+          domain="inventory"
+          roleLabel="Inventory Coordinator"
+          onToast={triggerToast}
+        />
 
-          <div 
-            onClick={() => setActiveTab('hardware')}
-            className="bg-white dark:bg-[#0F172A] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all cursor-pointer group flex flex-col justify-between"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Capitalized Assets</span>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-100 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800">
-                Audited
-              </span>
-            </div>
-            <div className="my-2">
-              <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">₹{totalAssetValueLakhs}L</div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium mt-0.5">{hardwareItems.length} Smart Classroom Displays &amp; Tablet Carts</p>
-            </div>
-            <div className="text-xs font-semibold text-teal-600 dark:text-teal-400 group-hover:translate-x-0.5 transition-transform flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800/80">
-              <span>View Hardware Ledger</span>
-              <ArrowRight className="h-3.5 w-3.5" />
-            </div>
-          </div>
+        {/* ── TAB 0: OVERVIEW DASHBOARD (KPIs Only Here) ── */}
+        {activeTab === 'overview' && (
+          <div className="space-y-6">
+            {(() => {
+              const firstLow = inventory.find(i => (i.available_stock ?? i.total_stock) <= i.reorder_level);
+              const activeCheckouts = custodyLogs.filter(c => c.status === 'Active');
+              return (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div
+                    onClick={() => setActiveTab('catalog')}
+                    className="bg-white dark:bg-[#0F172A] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all cursor-pointer group flex flex-col justify-between"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Low-Stock Alarms</span>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${lowBufferCount > 0 ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200' : 'bg-emerald-100 text-emerald-700'}`}>
+                        {lowBufferCount > 0 ? `${lowBufferCount} Critical` : 'Safe'}
+                      </span>
+                    </div>
+                    <div className="my-2">
+                      <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">{lowBufferCount} Triggered</div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium mt-0.5">
+                        {firstLow ? `${firstLow.name}: ${firstLow.available_stock ?? firstLow.total_stock} left (min ${firstLow.reorder_level})` : 'All store items above minimum buffer'}
+                      </p>
+                    </div>
+                    <div className="text-xs font-semibold text-teal-600 dark:text-teal-400 group-hover:translate-x-0.5 transition-transform flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                      <span>Open Stock Catalog</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </div>
+                  </div>
 
-          <div 
-            onClick={() => setActiveTab('custody')}
-            className="bg-white dark:bg-[#0F172A] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all cursor-pointer group flex flex-col justify-between"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Active Custody &amp; Loans</span>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                {activeLoansCount} Items Out
-              </span>
-            </div>
-            <div className="my-2">
-              <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">{activeLoansCount} In Use</div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium mt-0.5">30 Tablets (Class 8-B) &amp; Optics Prisms</p>
-            </div>
-            <div className="text-xs font-semibold text-teal-600 dark:text-teal-400 group-hover:translate-x-0.5 transition-transform flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800/80">
-              <span>Check-In Returned Assets</span>
-              <ArrowRight className="h-3.5 w-3.5" />
-            </div>
-          </div>
+                  <div
+                    onClick={() => { setCatalogCategory('IT'); setActiveTab('catalog'); }}
+                    className="bg-white dark:bg-[#0F172A] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all cursor-pointer group flex flex-col justify-between"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400">IT &amp; Smart AV Assets</span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-teal-100 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800">
+                        Audited
+                      </span>
+                    </div>
+                    <div className="my-2">
+                      <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">₹{totalAssetValueLakhs}L</div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium mt-0.5">{hardwareItems.length} Smart Classroom &amp; IT Assets</p>
+                    </div>
+                    <div className="text-xs font-semibold text-teal-600 dark:text-teal-400 group-hover:translate-x-0.5 transition-transform flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                      <span>View IT &amp; AV Assets</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </div>
+                  </div>
 
-          <div 
-            onClick={() => setActiveTab('vendor_orders')}
-            className="bg-white dark:bg-[#0F172A] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all cursor-pointer group flex flex-col justify-between"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Vendor 3-Way Match</span>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
-                Gate Inward
-              </span>
-            </div>
-            <div className="my-2">
-              <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">
-                {purchaseOrders.filter(p => p.status === 'Issued').length} Pending
+                  <div
+                    onClick={() => setActiveTab('custody')}
+                    className="bg-white dark:bg-[#0F172A] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all cursor-pointer group flex flex-col justify-between"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Checked-Out Equipment</span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                        {activeLoansCount} Items Out
+                      </span>
+                    </div>
+                    <div className="my-2">
+                      <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">{activeLoansCount} In Use</div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium mt-0.5">
+                        {activeCheckouts.length > 0 ? `${activeCheckouts.length} active staff/class checkouts` : 'No equipment currently checked out'}
+                      </p>
+                    </div>
+                    <div className="text-xs font-semibold text-teal-600 dark:text-teal-400 group-hover:translate-x-0.5 transition-transform flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                      <span>Check-In Returned Assets</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </div>
+                  </div>
+
+                  <div
+                    onClick={() => setActiveTab('vendor_orders')}
+                    className="bg-white dark:bg-[#0F172A] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 shadow-sm hover:shadow-md transition-all cursor-pointer group flex flex-col justify-between"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-500 dark:text-slate-400">Pending Deliveries (GRN)</span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                        Inward
+                      </span>
+                    </div>
+                    <div className="my-2">
+                      <div className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">
+                        {purchaseOrders.filter(p => p.status === 'Issued').length} Pending
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium mt-0.5">Vendor shipments awaiting GRN check</p>
+                    </div>
+                    <div className="text-xs font-semibold text-teal-600 dark:text-teal-400 group-hover:translate-x-0.5 transition-transform flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                      <span>Verify Inward Shipments</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              {/* Low Stock Queue */}
+              <div className="lg:col-span-2 rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-sm font-black text-slate-900 dark:text-white">Low-Stock Reorder Queue</h2>
+                    <p className="text-[11px] text-slate-500">Items below minimum buffer ready for 1-click PO requisition</p>
+                  </div>
+                    <button
+                    type="button"
+                    onClick={() => setActiveTab('catalog')}
+                    className="text-xs font-bold text-teal-600 hover:underline cursor-pointer"
+                  >
+                    Full Inventory →
+                  </button>
+                </div>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                  {inventory.filter(i => (i.available_stock ?? i.total_stock) <= i.reorder_level).length === 0 ? (
+                    <div className="py-8 text-center text-slate-400">All store items are adequately stocked.</div>
+                  ) : (
+                    inventory.filter(i => (i.available_stock ?? i.total_stock) <= i.reorder_level).slice(0, 5).map(item => (
+                      <div key={item.id} className="py-3 flex items-center justify-between gap-3">
+                        <div>
+                          <div className="font-bold text-slate-900 dark:text-white">{item.name}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {item.category} · Available: <b className="text-rose-600">{item.available_stock ?? item.total_stock}</b> / Min Buffer: {item.reorder_level}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedItem(item);
+                            setReqUnitPrice(item.unit_cost || 320);
+                            setShowRequisitionModal(true);
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold cursor-pointer shrink-0"
+                        >
+                          Requisition PO
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium mt-0.5">Physical cartons awaiting GRN certificate</p>
-            </div>
-            <div className="text-xs font-semibold text-teal-600 dark:text-teal-400 group-hover:translate-x-0.5 transition-transform flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800/80">
-              <span>Verify Inward Shipments</span>
-              <ArrowRight className="h-3.5 w-3.5" />
+
+              {/* Quick Actions */}
+              <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
+                <h3 className="text-sm font-black text-slate-900 dark:text-white">Store Quick Actions</h3>
+                <div className="grid grid-cols-1 gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('uniforms_books')}
+                    className="w-full flex items-center justify-between p-3 rounded-2xl bg-teal-50 dark:bg-teal-950/30 border border-teal-200/70 font-bold text-teal-900 dark:text-teal-200 cursor-pointer"
+                  >
+                    <span>Uniforms, Book Kits &amp; Store Claims</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('custody')}
+                    className="w-full flex items-center justify-between p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200/70 font-bold text-amber-900 dark:text-amber-200 cursor-pointer"
+                  >
+                    <span>Asset Checkout &amp; Return Register</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('vendor_orders')}
+                    className="w-full flex items-center justify-between p-3 rounded-2xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200/70 font-bold text-blue-900 dark:text-blue-200 cursor-pointer"
+                  >
+                    <span>Vendor POs &amp; Inward GRN ({purchaseOrders.length})</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
-        {/* ── TAB 1: LAB STORES & REAGENTS ── */}
-        {activeTab === 'lab_store' && (
+        {/* ── TAB 1: UNIFIED STOCK & ASSET CATALOG ── */}
+        {activeTab === 'catalog' && (
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <Boxes className="h-4 w-4 text-teal-600" />
-                  <span>Science Laboratories &amp; Chemical Buffer Register</span>
+                  <span>Unified Stock &amp; Asset Catalog</span>
                 </h2>
-                <p className="text-xs text-slate-500">Live reagent stock levels, minimum safety buffer alarms, and 1-click purchase requisitions</p>
+                <p className="text-xs text-slate-500">Lab consumables, IT &amp; Smart AV hardware, and sports equipment in one searchable catalog</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {[
+                  { id: 'All', label: 'All Items' },
+                  { id: 'Lab', label: 'Lab & Chemicals' },
+                  { id: 'IT', label: 'IT & Smart AV' },
+                  { id: 'Sports', label: 'Sports & General' },
+                ].map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setCatalogCategory(cat.id as 'All' | 'Lab' | 'IT' | 'Sports')}
+                    className={`px-3 py-1.5 rounded-xl font-bold cursor-pointer ${
+                      catalogCategory === cat.id
+                        ? 'bg-teal-600 text-white'
+                        : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+                <div className="relative">
+                  <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+                  <input
+                    type="text"
+                    placeholder="Search item or tag..."
+                    value={catalogSearch}
+                    onChange={(e) => setCatalogSearch(e.target.value)}
+                    className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 pl-8 pr-3 py-1.5 text-xs"
+                  />
+                </div>
               </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {labItems.map(item => {
-                const avail = item.available_stock ?? item.total_stock;
-                const isLow = avail <= item.reorder_level;
+              {(catalogCategory === 'Lab'
+                ? labItems
+                : catalogCategory === 'IT'
+                ? hardwareItems
+                : catalogCategory === 'Sports'
+                ? otherItems
+                : [...labItems, ...hardwareItems, ...otherItems]
+              )
+                .filter((item) => {
+                  if (!catalogSearch) return true;
+                  const q = catalogSearch.toLowerCase();
+                  return (
+                    item.name.toLowerCase().includes(q) ||
+                    item.asset_tag.toLowerCase().includes(q) ||
+                    (item.location || '').toLowerCase().includes(q)
+                  );
+                })
+                .map(item => {
+                  const avail = item.available_stock ?? item.total_stock;
+                  const isLow = avail <= item.reorder_level;
 
-                return (
-                  <div 
-                    key={item.id} 
-                    className={`rounded-2xl border p-4.5 transition-all flex flex-col justify-between ${
-                      isLow 
-                        ? 'border-rose-300 dark:border-rose-800 bg-rose-50/40 dark:bg-rose-950/20 shadow-xs' 
-                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
-                    }`}
-                  >
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-[10px] font-bold text-teal-600 dark:text-teal-400">{item.asset_tag}</span>
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                          isLow ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300 animate-pulse' : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
-                        }`}>
-                          {isLow ? '⚠️ REORDER ALARM' : 'OPTIMAL BUFFER'}
-                        </span>
-                      </div>
-
-                      <h3 className="text-xs font-bold text-slate-900 dark:text-white mt-1.5 line-clamp-1">{item.name}</h3>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1.5">
-                        <span>{item.sub_category || item.category}</span>
-                        <span>•</span>
-                        <span>{item.location}</span>
-                      </div>
-
-                      <div className="mt-3.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700/60 space-y-1.5 text-xs">
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-500">Available Stock:</span>
-                          <span className={`font-black ${isLow ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-white'}`}>
-                            {avail} {item.unit_of_measure || 'Units'}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span className="text-slate-400">Total Provisioned:</span>
-                          <span className="font-semibold text-slate-700 dark:text-slate-300">{item.total_stock} {item.unit_of_measure}</span>
-                        </div>
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span className="text-slate-400">Statutory Reorder Level:</span>
-                          <span className="font-semibold text-amber-600 dark:text-amber-400">{item.reorder_level} {item.unit_of_measure}</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2">
-                      <button
-                        onClick={() => {
-                          setSelectedItem(item);
-                          setAdjustDelta(-1);
-                          setAdjustReason('Class Practical Usage');
-                          setShowAdjustModal(true);
-                        }}
-                        className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700/60 text-slate-700 dark:text-slate-200 py-1.5 text-xs font-bold transition-colors cursor-pointer"
-                      >
-                        Adjust Stock
-                      </button>
-                      <button
-                        onClick={() => {
-                          setSelectedItem(item);
-                          setReqQty(Math.max(10, item.reorder_level * 2));
-                          setReqVendor(item.amc_vendor || 'Apex Scientific Co.');
-                          setReqUnitPrice(item.unit_cost || 320);
-                          setShowRequisitionModal(true);
-                        }}
-                        className={`flex-1 rounded-xl text-white py-1.5 text-xs font-bold transition-all shadow-xs cursor-pointer flex items-center justify-center gap-1 ${
-                          isLow ? 'bg-rose-600 hover:bg-rose-700' : 'bg-teal-600 hover:bg-teal-700'
-                        }`}
-                      >
-                        <Send className="h-3 w-3" />
-                        <span>Requisition PO</span>
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* ── TAB 2: SMART HARDWARE & AMCs ── */}
-        {activeTab === 'hardware' && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Wrench className="h-4 w-4 text-teal-600" />
-                  <span>Smart Classroom Digital Infrastructure &amp; AMC Register</span>
-                </h2>
-                <p className="text-xs text-slate-500">Interactive touch panels, laser projectors, student tablet carts, and manufacturer warranties</p>
-              </div>
-            </div>
-
-            <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#0F172A] overflow-hidden shadow-xs">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                  <tr>
-                    <th className="p-3.5">Asset Tag</th>
-                    <th className="p-3.5">Equipment Name</th>
-                    <th className="p-3.5">Installation Location</th>
-                    <th className="p-3.5">Stock &amp; Availability</th>
-                    <th className="p-3.5">Condition</th>
-                    <th className="p-3.5">Warranty &amp; Support AMC</th>
-                    <th className="p-3.5 text-right">Quick Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                  {hardwareItems.concat(otherItems).map(item => {
-                    const avail = item.available_stock ?? item.total_stock;
-                    return (
-                      <tr key={item.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors">
-                        <td className="p-3.5 font-mono font-bold text-teal-600">{item.asset_tag}</td>
-                        <td className="p-3.5 font-bold text-slate-900 dark:text-white">
-                          <div>{item.name}</div>
-                          <span className="text-[10px] text-slate-400 font-normal">{item.sub_category || item.category}</span>
-                        </td>
-                        <td className="p-3.5 text-slate-600 dark:text-slate-300">{item.location}</td>
-                        <td className="p-3.5">
-                          <span className="font-bold text-slate-900 dark:text-white">{avail}</span>
-                          <span className="text-slate-400"> / {item.total_stock} {item.unit_of_measure}</span>
-                        </td>
-                        <td className="p-3.5">
-                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            item.condition === 'Low Buffer' ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'
+                  return (
+                    <div
+                      key={item.id}
+                      className={`rounded-2xl border p-4.5 transition-all flex flex-col justify-between ${
+                        isLow
+                          ? 'border-rose-300 dark:border-rose-800 bg-rose-50/40 dark:bg-rose-950/20 shadow-xs'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[10px] font-bold text-teal-600 dark:text-teal-400">{item.asset_tag}</span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                            isLow ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300 animate-pulse' : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
                           }`}>
-                            {item.condition || 'Optimal'}
+                            {isLow ? '⚠️ REORDER ALARM' : 'OPTIMAL BUFFER'}
                           </span>
-                        </td>
-                        <td className="p-3.5 text-slate-600 dark:text-slate-300">
-                          <div>{item.amc_vendor || 'Institutional Warranty'}</div>
-                          {item.amc_valid_until && (
-                            <span className="text-[10px] text-slate-400 block">Valid till {item.amc_valid_until}</span>
-                          )}
-                        </td>
-                        <td className="p-3.5 text-right">
+                        </div>
+
+                        <h3 className="text-xs font-bold text-slate-900 dark:text-white mt-1.5 line-clamp-1">{item.name}</h3>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1.5">
+                          <span>{item.sub_category || item.category}</span>
+                          <span>•</span>
+                          <span>{item.location}</span>
+                        </div>
+
+                        <div className="mt-3.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700/60 space-y-1.5 text-xs">
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-500">Available Stock:</span>
+                            <span className={`font-black ${isLow ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-white'}`}>
+                              {avail} {item.unit_of_measure || 'Units'}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-slate-400">Total Provisioned:</span>
+                            <span className="font-semibold text-slate-700 dark:text-slate-300">{item.total_stock} {item.unit_of_measure}</span>
+                          </div>
+                          <div className="flex items-center justify-between text-[11px] gap-2">
+                            <span className="text-slate-400">Minimum Buffer Level:</span>
+                            {editingBufferItemId === item.id ? (
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={editingBufferValue}
+                                  onChange={e => setEditingBufferValue(Number(e.target.value))}
+                                  className="w-14 rounded border border-amber-300 px-1.5 py-0.5 text-[11px] font-bold bg-white dark:bg-slate-900"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await api.updateInventoryReorderLevel(item.id, editingBufferValue, user?.name || 'Mrs. Shalini Rao (Store Lead)');
+                                      setEditingBufferItemId(null);
+                                      triggerToast(`Minimum buffer updated to ${editingBufferValue} ${item.unit_of_measure || 'Units'} ✓`);
+                                      loadData();
+                                    } catch {
+                                      triggerToast('Failed to update minimum buffer');
+                                    }
+                                  }}
+                                  className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold cursor-pointer"
+                                >
+                                  Save
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingBufferItemId(null)}
+                                  className="px-1 py-0.5 text-[10px] text-slate-400 cursor-pointer"
+                                >
+                                  ✕
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-semibold text-amber-600 dark:text-amber-400">{item.reorder_level} {item.unit_of_measure}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingBufferItemId(item.id);
+                                    setEditingBufferValue(item.reorder_level);
+                                  }}
+                                  className="text-[10px] font-bold text-blue-600 hover:underline cursor-pointer"
+                                >
+                                  Edit
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between text-[10px] text-slate-400">
+                            <span>Buffer Set By:</span>
+                            <span className="font-semibold text-slate-500 dark:text-slate-300">{item.buffer_set_by || 'Store Lead'}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2">
+                        <button
+                          onClick={() => {
+                            setSelectedItem(item);
+                            setAdjustDelta(-1);
+                            setAdjustReason('Class Practical Usage');
+                            setShowAdjustModal(true);
+                          }}
+                          className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700/60 text-slate-700 dark:text-slate-200 py-1.5 text-xs font-bold transition-colors cursor-pointer"
+                        >
+                          Adjust Stock
+                        </button>
+                        {!(item.sub_category || '').toLowerCase().includes('reagent') && (
                           <button
                             onClick={() => {
                               setCheckoutItemId(item.id);
                               setCheckoutQty(1);
                               setShowCheckoutModal(true);
                             }}
-                            className="rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800 px-2.5 py-1 text-[11px] font-bold hover:bg-teal-100 cursor-pointer"
+                            className="rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 px-2.5 py-1.5 text-xs font-bold cursor-pointer"
                           >
                             Check-Out
                           </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                        )}
+                        <button
+                          onClick={() => {
+                            setSelectedItem(item);
+                            setReqQty(Math.max(10, item.reorder_level * 2));
+                            setReqVendor(item.amc_vendor || 'Apex Scientific Co.');
+                            setReqUnitPrice(item.unit_cost || 320);
+                            setShowRequisitionModal(true);
+                          }}
+                          className={`flex-1 rounded-xl text-white py-1.5 text-xs font-bold transition-all shadow-xs cursor-pointer flex items-center justify-center gap-1 ${
+                            isLow ? 'bg-rose-600 hover:bg-rose-700' : 'bg-teal-600 hover:bg-teal-700'
+                          }`}
+                        >
+                          <Send className="h-3 w-3" />
+                          <span>Requisition PO</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCatalogItem(item)}
+                          title="Delete item from inventory catalog"
+                          className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-600 dark:text-rose-400 p-1.5 transition-colors cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
             </div>
           </div>
         )}
 
-        {/* ── TAB 3: DAILY CUSTODY REGISTER (CHECK-IN / CHECK-OUT) ── */}
+        {/* ── TAB 3: ASSET CHECKOUT & RETURN REGISTER + TEACHER REQUESTS ── */}
         {activeTab === 'custody' && (
-          <div className="space-y-4">
+          <div className="space-y-6">
+            <TeacherEquipmentRequestsQueue
+              viewerRole="inventory_coordinator"
+              onToast={triggerToast}
+              onRefresh={loadData}
+              onCreatePoFromRequest={(req) => {
+                const matched = inventory.find((i) => i.id === req.item_id || i.name.toLowerCase().includes(req.item_name.toLowerCase()));
+                if (matched) {
+                  setSelectedItem(matched);
+                  setReqUnitPrice(matched.unit_cost || 500);
+                }
+                setReqQty(Math.max(1, req.quantity || 1));
+                setShowRequisitionModal(true);
+              }}
+            />
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <ClipboardList className="h-4 w-4 text-teal-600" />
-                  <span>Daily Equipment Custody &amp; Loan Register</span>
+                  <span>Asset Checkout &amp; Return Register</span>
                 </h2>
-                <p className="text-xs text-slate-500">Track tablets, lab kits, and sports equipment borrowed by teachers &amp; students with automatic return audits</p>
+                <p className="text-xs text-slate-500">Track tablets, lab kits, and sports equipment checked out by teachers &amp; students with return audits</p>
               </div>
 
               <div className="flex items-center gap-2">
@@ -1008,7 +1221,7 @@ export default function InventoryCoordinatorPage() {
                         )}
                       </div>
 
-                      <div className="shrink-0">
+              <div className="shrink-0 flex items-center gap-2">
                         {po.status === 'Issued' ? (
                           <button 
                             onClick={() => {
@@ -1020,6 +1233,22 @@ export default function InventoryCoordinatorPage() {
                             <CheckCircle2 className="h-3.5 w-3.5" />
                             <span>Inspect &amp; Issue GRN</span>
                           </button>
+                        ) : po.status === 'Pending Admin Approval' ? (
+                          <EscalateToAdminButton
+                            roleLabel="Inventory Coordinator"
+                            senderName={user?.name || 'Mrs. Shalini Rao'}
+                            defaultTitle={`Urgent PO Approval Needed: ${po.po_number} (₹${po.total_amount.toLocaleString('en-IN')})`}
+                            onToast={triggerToast}
+                            compact
+                            quickPresets={[
+                              'Critical Lab Reagent stockout urgent PO approval',
+                              'Out-of-stock Teacher Equipment — Urgent Purchase',
+                            ]}
+                          />
+                        ) : po.status === 'Admin Approved' ? (
+                          <span className="text-xs font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40 px-3 py-1.5 rounded-xl border border-blue-200 dark:border-blue-800">
+                            Routed to Accounts
+                          </span>
                         ) : (
                           <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-1.5 rounded-xl border border-emerald-200 dark:border-emerald-800 flex items-center gap-1">
                             <CheckCircle2 className="h-3.5 w-3.5" />
@@ -1032,7 +1261,23 @@ export default function InventoryCoordinatorPage() {
                 })
               )}
             </div>
+
+            <InventoryStoreExtensions
+              inventory={inventory}
+              onRefreshInventory={loadData}
+              onToast={triggerToast}
+              mode="vendors_claims"
+            />
           </div>
+        )}
+
+        {activeTab === 'uniforms_books' && (
+          <InventoryStoreExtensions
+            inventory={inventory}
+            onRefreshInventory={loadData}
+            onToast={triggerToast}
+            mode="uniforms_books"
+          />
         )}
 
         {/* ── TAB 5: STORE TASKS & SLAS ── */}
@@ -1160,9 +1405,29 @@ export default function InventoryCoordinatorPage() {
               <button onClick={() => setShowAdjustModal(false)}><X className="h-4 w-4 text-slate-400" /></button>
             </div>
             <form onSubmit={handleAdjustStockSubmit} className="space-y-3 text-xs">
-              <div className="p-3 rounded-2xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800">
+              <div className="p-3 rounded-2xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 space-y-2">
                 <div className="font-bold text-teal-900 dark:text-teal-200">{selectedItem.asset_tag} · {selectedItem.name}</div>
-                <div className="text-slate-500 text-[11px] mt-0.5">Current Available: <b>{selectedItem.available_stock ?? selectedItem.total_stock} {selectedItem.unit_of_measure}</b></div>
+                <div className="grid grid-cols-4 gap-1.5 text-[10px]">
+                  <div className="rounded-lg bg-white/80 dark:bg-slate-900/60 px-2 py-1 border border-teal-200/60 dark:border-teal-800/60">
+                    <span className="text-slate-400 block">Available</span>
+                    <b className="text-slate-900 dark:text-white">{selectedItem.available_stock ?? selectedItem.total_stock}</b>
+                  </div>
+                  <div className="rounded-lg bg-white/80 dark:bg-slate-900/60 px-2 py-1 border border-teal-200/60 dark:border-teal-800/60">
+                    <span className="text-slate-400 block">Total</span>
+                    <b className="text-slate-900 dark:text-white">{selectedItem.total_stock}</b>
+                  </div>
+                  <div className="rounded-lg bg-white/80 dark:bg-slate-900/60 px-2 py-1 border border-teal-200/60 dark:border-teal-800/60">
+                    <span className="text-slate-400 block">Issued</span>
+                    <b className="text-blue-600 dark:text-blue-400">{selectedItem.issued_count ?? 0}</b>
+                  </div>
+                  <div className="rounded-lg bg-white/80 dark:bg-slate-900/60 px-2 py-1 border border-teal-200/60 dark:border-teal-800/60">
+                    <span className="text-slate-400 block">Broken</span>
+                    <b className="text-rose-600 dark:text-rose-400">{selectedItem.damaged_count ?? 0}</b>
+                  </div>
+                </div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                  Min Buffer: <b>{selectedItem.reorder_level} {selectedItem.unit_of_measure}</b> (edited on catalog card). Issued item breakages are logged via <b>Custody → Inspect / Damage</b>.
+                </div>
               </div>
               <div>
                 <label className="font-bold text-slate-700 dark:text-slate-300">Adjustment Quantity (Use negative for usage / breakages)</label>
@@ -1207,7 +1472,7 @@ export default function InventoryCoordinatorPage() {
       )}
 
       {/* ── MODAL: 1-CLICK REQUISITION TO PO ── */}
-      {showRequisitionModal && selectedItem && (
+      {showRequisitionModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
           <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 animate-in fade-in zoom-in-95">
             <div className="flex items-center justify-between border-b pb-3 border-slate-100 dark:border-slate-800">
@@ -1218,16 +1483,37 @@ export default function InventoryCoordinatorPage() {
               <button onClick={() => setShowRequisitionModal(false)}><X className="h-4 w-4 text-slate-400" /></button>
             </div>
             <form onSubmit={handleRequisitionSubmit} className="space-y-3 text-xs">
-              <div className="p-3 rounded-2xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800">
-                <div className="font-bold text-teal-900 dark:text-teal-200">{selectedItem.name}</div>
-                <div className="text-slate-500 text-[11px] mt-0.5">Category: {selectedItem.category} · Minimum Buffer: {selectedItem.reorder_level} {selectedItem.unit_of_measure}</div>
+              <div>
+                <label className="font-bold text-slate-700 dark:text-slate-300">Select Store / Lab Item</label>
+                <select
+                  value={selectedItem?.id || ''}
+                  onChange={e => {
+                    const found = inventory.find(i => i.id === Number(e.target.value)) || null;
+                    setSelectedItem(found);
+                    if (found) setReqUnitPrice(found.unit_cost || 320);
+                  }}
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 p-2 mt-1 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold"
+                >
+                  {inventory.map(item => (
+                    <option key={item.id} value={item.id}>
+                      {item.name} ({item.available_stock ?? item.total_stock} left · Min {item.reorder_level})
+                    </option>
+                  ))}
+                </select>
               </div>
+              {selectedItem && (
+                <div className="p-3 rounded-2xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800">
+                  <div className="font-bold text-teal-900 dark:text-teal-200">{selectedItem.name}</div>
+                  <div className="text-slate-500 text-[11px] mt-0.5">Category: {selectedItem.category} · Minimum Buffer: {selectedItem.reorder_level} {selectedItem.unit_of_measure}</div>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="font-bold text-slate-700 dark:text-slate-300">Requisition Qty ({selectedItem.unit_of_measure || 'Units'})</label>
+                  <label className="font-bold text-slate-700 dark:text-slate-300">Requisition Qty ({selectedItem?.unit_of_measure || 'Units'})</label>
                   <input 
                     type="number" 
                     required
+                    min={1}
                     value={reqQty} 
                     onChange={e => setReqQty(Number(e.target.value))} 
                     className="w-full rounded-xl border border-slate-300 dark:border-slate-700 p-2 mt-1 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold"
@@ -1238,6 +1524,7 @@ export default function InventoryCoordinatorPage() {
                   <input 
                     type="number" 
                     required
+                    min={1}
                     value={reqUnitPrice} 
                     onChange={e => setReqUnitPrice(Number(e.target.value))} 
                     className="w-full rounded-xl border border-slate-300 dark:border-slate-700 p-2 mt-1 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold"
@@ -1245,35 +1532,47 @@ export default function InventoryCoordinatorPage() {
                 </div>
               </div>
               <div>
-                <label className="font-bold text-slate-700 dark:text-slate-300">Preferred Supplier / Vendor</label>
-                <input 
-                  type="text" 
-                  required
-                  value={reqVendor} 
-                  onChange={e => setReqVendor(e.target.value)} 
-                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 p-2 mt-1 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold"
-                />
+                <label className="font-bold text-slate-700 dark:text-slate-300">Approved Store Vendor</label>
+                {vendors.length > 0 ? (
+                  <select
+                    value={reqVendor}
+                    onChange={e => setReqVendor(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 p-2 mt-1 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold"
+                  >
+                    {vendors.map(v => (
+                      <option key={v.id} value={v.name}>{v.name} ({v.category})</option>
+                    ))}
+                  </select>
+                ) : (
+                  <input 
+                    type="text" 
+                    required
+                    value={reqVendor} 
+                    onChange={e => setReqVendor(e.target.value)} 
+                    className="w-full rounded-xl border border-slate-300 dark:border-slate-700 p-2 mt-1 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold"
+                  />
+                )}
               </div>
               <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 text-[11px] text-slate-500">
                 <b>Total Requisition Value:</b> ₹{(reqQty * reqUnitPrice).toLocaleString('en-IN')}
-                <p className="mt-0.5">This will auto-generate a pending Purchase Order for Mr. Arvind Krishnan (Accounts Coordinator) to approve and wire.</p>
+                <p className="mt-0.5">This routes first to <b>Dr. Sunita Kapoor (Principal / Admin)</b> for approval; once approved, it forwards to <b>Accounts Coordinator</b> for PO &amp; payment.</p>
               </div>
-              <button type="submit" className="w-full rounded-xl bg-[var(--primary)] hover:opacity-95 text-white shadow-sm shadow-[var(--primary)]/20 py-2.5 font-bold shadow-md cursor-pointer">
-                Submit Requisition to Accounts
+              <button type="submit" className="w-full rounded-xl bg-[var(--primary)] hover:opacity-95 text-white shadow-sm shadow-[var(--primary)]/20 py-2.5 px-4 font-bold shadow-md cursor-pointer">
+                Submit Requisition for Admin Approval
               </button>
             </form>
           </div>
         </div>
       )}
 
-      {/* ── MODAL: CHECK-OUT ASSET ON LOAN ── */}
+      {/* ── MODAL: CHECK-OUT ASSET ── */}
       {showCheckoutModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
           <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 animate-in fade-in zoom-in-95">
             <div className="flex items-center justify-between border-b pb-3 border-slate-100 dark:border-slate-800">
               <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <ClipboardList className="h-4 w-4 text-teal-600" />
-                <span>Issue Asset Custody Loan</span>
+                <span>Checkout Store / Lab Equipment</span>
               </h3>
               <button onClick={() => setShowCheckoutModal(false)}><X className="h-4 w-4 text-slate-400" /></button>
             </div>
@@ -1409,9 +1708,22 @@ export default function InventoryCoordinatorPage() {
                   className="w-full rounded-xl border border-slate-300 dark:border-slate-700 p-2 mt-1 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
                 />
               </div>
-              <button type="submit" className="w-full rounded-xl bg-[var(--primary)] hover:opacity-95 text-white shadow-sm shadow-[var(--primary)]/20 py-2.5 font-bold shadow-md cursor-pointer">
-                Close Loan &amp; Audit Return
-              </button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <EscalateToAdminButton
+                  roleLabel="Inventory Coordinator"
+                  senderName={user?.name || 'Mrs. Shalini Rao'}
+                  defaultTitle={`Damaged Asset Recovery: ${selectedCustody.item_name} (${selectedCustody.borrower_name})`}
+                  onToast={triggerToast}
+                  compact
+                  quickPresets={[
+                    'High-value Tablet / Smart Board damage recovery',
+                    'Unreturned / lost custody asset escalation',
+                  ]}
+                />
+                <button type="submit" className="flex-1 rounded-xl bg-[var(--primary)] hover:opacity-95 text-white shadow-sm shadow-[var(--primary)]/20 py-2.5 px-4 font-bold shadow-md cursor-pointer">
+                  Close Loan &amp; Audit Return
+                </button>
+              </div>
             </form>
           </div>
         </div>
@@ -1527,6 +1839,65 @@ export default function InventoryCoordinatorPage() {
           </div>
         </div>
       )}
+      {showAddItemModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 text-xs">
+            <div className="flex items-center justify-between border-b pb-3 border-slate-100 dark:border-slate-800">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Plus className="h-4 w-4 text-teal-600" />
+                <span>Add New Store / Lab Item</span>
+              </h3>
+              <button onClick={() => setShowAddItemModal(false)}><X className="h-4 w-4 text-slate-400" /></button>
+            </div>
+            <form onSubmit={handleCreateInventoryItem} className="space-y-3">
+              <div className="grid grid-cols-2 gap-2">
+                <input required placeholder="Asset Tag (e.g. CON-PHY-012)" value={newItemForm.asset_tag} onChange={e => setNewItemForm({ ...newItemForm, asset_tag: e.target.value.toUpperCase() })} className="rounded-xl border border-slate-200 dark:border-slate-700 p-2 bg-white dark:bg-slate-800 font-mono" />
+                <select value={newItemForm.category} onChange={e => setNewItemForm({ ...newItemForm, category: e.target.value })} className="rounded-xl border border-slate-200 dark:border-slate-700 p-2 bg-white dark:bg-slate-800 font-bold">
+                  <option value="Lab Consumable">Lab Consumable</option>
+                  <option value="IT Hardware">IT Hardware</option>
+                  <option value="Sports Gear">Sports Gear</option>
+                  <option value="Uniforms">Uniforms</option>
+                  <option value="Books/Stationery">Books &amp; Stationery</option>
+                </select>
+              </div>
+              <input required placeholder="Item Name (e.g. Digital Vernier Caliper)" value={newItemForm.name} onChange={e => setNewItemForm({ ...newItemForm, name: e.target.value })} className="w-full rounded-xl border border-slate-200 dark:border-slate-700 p-2.5 bg-white dark:bg-slate-800" />
+              <div className="grid grid-cols-2 gap-2">
+                <input placeholder="Location (e.g. Physics Lab 1)" value={newItemForm.location} onChange={e => setNewItemForm({ ...newItemForm, location: e.target.value })} className="rounded-xl border border-slate-200 dark:border-slate-700 p-2 bg-white dark:bg-slate-800" />
+                <input placeholder="Unit (e.g. Units, Litres, Sets)" value={newItemForm.unit_of_measure} onChange={e => setNewItemForm({ ...newItemForm, unit_of_measure: e.target.value })} className="rounded-xl border border-slate-200 dark:border-slate-700 p-2 bg-white dark:bg-slate-800" />
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="text-[10px] font-bold text-slate-500">Opening Stock</label>
+                  <input type="number" min={1} required value={newItemForm.total_stock} onChange={e => setNewItemForm({ ...newItemForm, total_stock: Number(e.target.value) })} className="w-full rounded-xl border border-slate-200 dark:border-slate-700 p-2 mt-0.5 bg-white dark:bg-slate-800 font-bold" />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-slate-500">Min Buffer</label>
+                  <input type="number" min={0} required value={newItemForm.reorder_level} onChange={e => setNewItemForm({ ...newItemForm, reorder_level: Number(e.target.value) })} className="w-full rounded-xl border border-slate-200 dark:border-slate-700 p-2 mt-0.5 bg-white dark:bg-slate-800 font-bold" />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-slate-500">Unit Cost (₹)</label>
+                  <input type="number" min={0} required value={newItemForm.unit_cost} onChange={e => setNewItemForm({ ...newItemForm, unit_cost: Number(e.target.value) })} className="w-full rounded-xl border border-slate-200 dark:border-slate-700 p-2 mt-0.5 bg-white dark:bg-slate-800 font-bold" />
+                </div>
+              </div>
+              <button type="submit" className="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold cursor-pointer">
+                Add Item to Catalog
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <BulkCsvModal
+        isOpen={showBulkStockCsv}
+        onClose={() => setShowBulkStockCsv(false)}
+        title="Bulk Import Inventory & Lab Stock (CSV)"
+        subtitle="Add lab reagents, hardware assets, or sports equipment in bulk"
+        sampleFilename="edu360_inventory_sample.csv"
+        columnsHelp="asset_tag*, name*, category, sub_category, location, total_stock, reorder_level, unit_of_measure, unit_cost"
+        sampleCsv={'asset_tag,name,category,location,total_stock,reorder_level,unit_of_measure,unit_cost\nCON-CHEM-009,Sulfuric Acid 1L,Lab Consumables,Chemistry Lab 1,12,4,Litres,650'}
+        onSubmitRows={(rows, dryRun) => api.bulkImportInventoryItems(rows, dryRun)}
+        onSuccess={async (cnt) => { await loadData(); triggerToast(`Imported ${cnt} inventory items.`); }}
+      />
     </div>
   );
 }

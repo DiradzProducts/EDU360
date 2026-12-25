@@ -1520,11 +1520,13 @@ Respond with strict JSON format:
             sec = s["class_name"]
             section_counts[sec] = section_counts.get(sec, 0) + 1
 
-        # Pacing early warning triage: Students with pending submission or inactive for 2+ days
+        # Pacing early warning triage: Exclude Excused (Ill/Leave) students; prioritize Teacher-Escalated
         early_warnings = []
         for s in _remedial_roster:
-            # Check if student is on pending submission or needs revision
-            if s["submission_status"] in ("Pending", "Needs Revision") or s["current_day"] < 3:
+            if s.get("remedial_state") == "Excused":
+                continue
+            is_escalated = s.get("remedial_state") == "Escalated"
+            if is_escalated or s["submission_status"] in ("Pending", "Needs Revision") or s["current_day"] < 3:
                 early_warnings.append({
                     "student_id": s["student_id"],
                     "name": s["name"],
@@ -1533,11 +1535,14 @@ Respond with strict JSON format:
                     "exam_score_pct": s["exam_score_pct"],
                     "current_day": s["current_day"],
                     "status": s["submission_status"],
+                    "remedial_state": s.get("remedial_state", "Active"),
+                    "escalated_by_teacher": is_escalated,
+                    "escalation_reason": s.get("escalation_reason"),
                     "weak_concept": s.get("ai_exam_scan", {}).get("weak_concept", "Lagging"),
                     "days_inactive": 2 if s["submission_status"] == "Pending" else 1,
                     "parent_name": s["parent_name"],
                     "parent_phone": s["parent_phone"],
-                    "action_required": "Notify Class Teacher & Request PTM Briefing"
+                    "action_required": "Principal PTM / Parent Warning" if is_escalated else "Monitor Pacing"
                 })
 
         return {
@@ -1550,6 +1555,36 @@ Respond with strict JSON format:
             "active_sprints_on_track": len([s for s in _remedial_roster if s["submission_status"] in ("Verified", "Submitted")]),
             "early_warning_pacing_triage": early_warnings
         }
+
+    @staticmethod
+    def excuse_student(student_id: int, reason: str, teacher_name: str) -> Dict[str, Any]:
+        student = RemedialService.get_student(student_id)
+        if not student:
+            return {"success": False, "message": "Student not found"}
+        student["remedial_state"] = "Excused"
+        student["excuse_reason"] = reason
+        student["excused_by"] = teacher_name
+        return {"success": True, "student_id": student_id, "remedial_state": "Excused", "reason": reason}
+
+    @staticmethod
+    def escalate_student(student_id: int, reason: str, teacher_name: str) -> Dict[str, Any]:
+        student = RemedialService.get_student(student_id)
+        if not student:
+            return {"success": False, "message": "Student not found"}
+        student["remedial_state"] = "Escalated"
+        student["escalation_reason"] = reason
+        student["escalated_by"] = teacher_name
+        return {"success": True, "student_id": student_id, "remedial_state": "Escalated", "reason": reason, "student": student}
+
+    @staticmethod
+    def resume_student(student_id: int) -> Dict[str, Any]:
+        student = RemedialService.get_student(student_id)
+        if not student:
+            return {"success": False, "message": "Student not found"}
+        student["remedial_state"] = "Active"
+        student.pop("excuse_reason", None)
+        student.pop("escalation_reason", None)
+        return {"success": True, "student_id": student_id, "remedial_state": "Active"}
 
     @staticmethod
     def admin_notify_teacher(student_id: int, teacher_name: str, message: str) -> Dict[str, Any]:

@@ -63,7 +63,8 @@ import {
   ParentTeacherChatMessage, TaxCertificateData,
 
   SubjectAttendanceData, StudentPunctualityLedgerResponse, StudentAcademicBreakdownResponse, SubjectAcademicBreakdown, ExamHistoryDetail,
-  PTMFacultyAttendanceItem, PTMFacultyAttendanceSummary, ExamSyncRequestItem
+  PTMFacultyAttendanceItem, PTMFacultyAttendanceSummary, ExamSyncRequestItem,
+  GradingModerationPolicyItem, ModerationAnalyticsResponse, ApplyModerationPayload
 } from './types';
 
 import { FocusRosterItem, getFocusStudentById, updateFocusStudent, INITIAL_FOCUS_ROSTER } from './focus-data';
@@ -531,6 +532,42 @@ let fallbackTasks: AdminTask[] = [
 
     created_at: new Date().toISOString()
 
+  },
+  {
+    id: 8,
+    title: "Bus #4 RTO Fitness & Speed Governor Renewal",
+    description: "Complete statutory RTO fitness inspection and speed governor calibration for Route 4 (KA-01-AB-1204).",
+    category: "urgent",
+    domain: "transport",
+    due_date: "In 15 Days",
+    assigned_to: "Mr. Vikram Malhotra",
+    assigned_to_role: "transport_coordinator",
+    created_by_name: "Principal Sharma",
+    created_by_role: "admin",
+    status: "Pending",
+    priority: "High",
+    sla_hours: 24,
+    is_auto_generated: true,
+    is_escalated: false,
+    created_at: new Date().toISOString()
+  },
+  {
+    id: 9,
+    title: "Replenish Chemistry Lab Reagent & Uniform Size Buffers",
+    description: "Verify minimum buffer stock for Term 2 science practicals and Class 1-10 uniform inventory before distribution.",
+    category: "urgent",
+    domain: "inventory",
+    due_date: "Within 48 Hours",
+    assigned_to: "Mrs. Shalini Rao",
+    assigned_to_role: "inventory_coordinator",
+    created_by_name: "Principal Sharma",
+    created_by_role: "admin",
+    status: "Pending",
+    priority: "High",
+    sla_hours: 48,
+    is_auto_generated: true,
+    is_escalated: false,
+    created_at: new Date().toISOString()
   }
 
 ];
@@ -4976,7 +5013,62 @@ function resolveFallbackAuthProfile(identifier: string, password: string, school
 
   }
 
+  // Transport Coordinator (Mr. Vikram Malhotra)
+  if (id.includes('transport')) {
+    return {
+      success: true,
+      message: 'Logged in successfully as Mr. Vikram Malhotra (@transport_coord)',
+      user: {
+        id: 7,
+        name: 'Mr. Vikram Malhotra',
+        username: 'transport_coord',
+        email: 'transport.lead@edu360.internal',
+        role: 'transport_coordinator' as const,
+        school_code: schoolCode,
+        avatar: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=150',
+        phone: '+91 98111 00007'
+      },
+      portal_redirect: '/transport_coordinator'
+    };
+  }
 
+  // Inventory Coordinator (Mrs. Shalini Rao)
+  if (id.includes('inventory')) {
+    return {
+      success: true,
+      message: 'Logged in successfully as Mrs. Shalini Rao (@inventory_coord)',
+      user: {
+        id: 9,
+        name: 'Mrs. Shalini Rao',
+        username: 'inventory_coord',
+        email: 'inventory.store@edu360.internal',
+        role: 'inventory_coordinator' as const,
+        school_code: schoolCode,
+        avatar: 'https://images.unsplash.com/photo-1580489944761-15a19d654956?w=150',
+        phone: '+91 98111 00009'
+      },
+      portal_redirect: '/inventory_coordinator'
+    };
+  }
+
+  // Operations Coordinator (Mr. Karthik Rao)
+  if (id.includes('operation') || id === 'ops_coord' || id === 'ops.lead@edu360.internal') {
+    return {
+      success: true,
+      message: 'Logged in successfully as Mr. Karthik Rao (@operation_coord)',
+      user: {
+        id: 23,
+        name: 'Mr. Karthik Rao',
+        username: 'operation_coord',
+        email: 'ops.lead@edu360.internal',
+        role: 'operation_coordinator' as const,
+        school_code: schoolCode,
+        avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150',
+        phone: '+91 98111 00012'
+      },
+      portal_redirect: '/operation_coordinator'
+    };
+  }
 
   return null;
 
@@ -5653,9 +5745,53 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
   // Admin Endpoints
 
   getTriageAlerts: async () => {
-
-    return fetchWithFallback<TriageAlert[]>('/api/admin/triage', undefined, fallbackTriage);
-
+    const escalationFallback = fallbackTriage.filter(
+      a => !['attendance', 'operations', 'fees', 'finance'].includes((a.category || '').toLowerCase())
+    );
+    return fetchWithFallback<TriageAlert[]>('/api/admin/triage', undefined, escalationFallback);
+  },
+  createAdminEscalation: async (payload: {
+    title: string;
+    description: string;
+    role_label: string;
+    sender_name: string;
+    level?: 'red' | 'orange';
+    source_role?: string;
+    escalation_type?: string;
+    entity_ref?: string;
+  }) => {
+    const newFallback: TriageAlert = {
+      id: Date.now(),
+      level: payload.level === 'orange' ? 'orange' : 'red',
+      category: 'escalations',
+      title: `[${payload.role_label}] ${payload.title}`,
+      description: `Escalated by ${payload.sender_name}: ${payload.description}`,
+      count_affected: 1,
+      action_label: 'Resolve & Notify Sender',
+      action_endpoint: '/api/admin/triage',
+      resolved: false,
+      source_role: payload.source_role || null,
+      escalation_type: payload.escalation_type || null,
+      entity_ref: payload.entity_ref || null,
+      created_at: new Date().toISOString(),
+    };
+    try {
+      return await fetchWithFallback<TriageAlert>('/api/admin/escalations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }, newFallback);
+    } catch {
+      fallbackTriage = [newFallback, ...fallbackTriage];
+      return newFallback;
+    }
+  },
+  assignTriageTask: async (alertId: number, payload: { instruction: string; assigned_to_role: string; assigned_to_name?: string }) => {
+    return fetchWithFallback<TriageAlert>(`/api/admin/triage/${alertId}/assign-task`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
   },
 
   actOnTriageAlert: async (id: number, notes?: string) => {
@@ -6166,6 +6302,8 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
     tcUndertaking?: boolean;
 
+    busRouteId?: number | null;
+
   }) => {
 
     let enq = fallbackEnquiries.find(e => e.id === id || String(e.id) === String(id));
@@ -6450,7 +6588,8 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
           fee_status: feeStatus,
           payment_method: payMethod,
           uploaded_docs: options?.uploadedDocs,
-          tc_undertaking: options?.tcUndertaking
+          tc_undertaking: options?.tcUndertaking,
+          bus_route_id: options?.busRouteId ?? null
         })
       });
     } catch {
@@ -7404,6 +7543,14 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
     });
 
+  },
+
+  updateInventoryReorderLevel: async (itemId: number, reorderLevel: number, updatedBy: string): Promise<InventoryRecord> => {
+    return await fetchWithFallback<InventoryRecord>(`/api/inventory/items/${itemId}/reorder-level`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reorder_level: reorderLevel, updated_by: updatedBy }),
+    });
   },
 
 
@@ -11055,7 +11202,14 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
     const query = params.toString() ? `?${params.toString()}` : '';
 
-    return fetchWithFallback<AdminTask[]>(`/api/admin/tasks${query}`, undefined, fallbackTasks);
+    const filteredFallback = fallbackTasks.filter(t => {
+      if (domain && domain !== 'all' && (t.domain || '').toLowerCase() !== domain.toLowerCase()) return false;
+      if (status && status !== 'all' && t.status !== status) return false;
+      if (is_escalated !== undefined && Boolean(t.is_escalated) !== is_escalated) return false;
+      return true;
+    });
+
+    return fetchWithFallback<AdminTask[]>(`/api/admin/tasks${query}`, undefined, filteredFallback);
 
   },
 
@@ -12405,6 +12559,25 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
 
 
+  excuseRemedialStudent: async (studentId: number, reason: string, teacherName?: string) => {
+    return await fetchWithFallback<any>(`/api/remedial/${studentId}/excuse`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason, teacher_name: teacherName || 'Mrs. Ananya Verma' }),
+    });
+  },
+  escalateRemedialStudent: async (studentId: number, reason: string, teacherName?: string) => {
+    return await fetchWithFallback<any>(`/api/remedial/${studentId}/escalate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason, teacher_name: teacherName || 'Mrs. Ananya Verma' }),
+    });
+  },
+  resumeRemedialStudent: async (studentId: number) => {
+    return await fetchWithFallback<any>(`/api/remedial/${studentId}/resume`, {
+      method: 'POST',
+    });
+  },
   adminNotifyRemedialTeacher: async (data: { student_id: number; message?: string; note?: string; teacher_name?: string }) => {
 
     try {
@@ -13555,9 +13728,11 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
   // --- AI Marksheet Vision OCR & Batch Commit ---
 
-  ocrScanMarksheet: async (examId: number, data: { file_name?: string; class_name?: string; section?: string }): Promise<{
+  ocrScanMarksheet: async (examId: number, data: { file_name?: string; image_data?: string; class_name?: string; section?: string }): Promise<{
 
     success: boolean;
+
+    ocr_engine?: string;
 
     message: string;
 
@@ -15645,17 +15820,27 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
 
   logFleetExpense: async (payload: CreateFleetExpensePayload): Promise<FleetExpenseItem> => {
-
-    return await fetchWithFallback<FleetExpenseItem>(`/api/finance/fleet-expenses`, {
-
+    const res = await fetchWithFallback<FleetExpenseItem>(`/api/finance/fleet-expenses`, {
       method: 'POST',
-
       headers: { 'Content-Type': 'application/json' },
-
       body: JSON.stringify(payload)
-
     });
-
+    if (typeof window !== 'undefined') {
+      const notif = {
+        id: Date.now(),
+        recipient_role: 'admin',
+        sender_name: 'Transport Coordinator',
+        sender_role: 'transport_coordinator',
+        title: `Fleet Expense Approval Needed: ${payload.vehicle_no}`,
+        message: `Claim of ₹${payload.amount} (${payload.expense_type}) awaits Admin approval.`,
+        notification_type: 'FLEET_EXPENSE_APPROVAL',
+        priority: 'URGENT',
+        action_url: '/admin?tab=transport_oversight',
+      };
+      try { new BroadcastChannel('edu360_global_notifications').postMessage({ notification: notif }); } catch {}
+      window.dispatchEvent(new CustomEvent('edu360_notification_event', { detail: notif }));
+    }
+    return res;
   },
 
 
@@ -15672,6 +15857,311 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
     });
 
+  },
+
+  // --- TRANSPORT FLEET & ROUTE MANAGEMENT ---
+  getTransportRoutes: async (): Promise<import('./types').TransportRouteItem[]> => {
+    const fallbackRoutes: import('./types').TransportRouteItem[] = [
+      { id: 1, route_number: 'Route 1', route_name: 'Indiranagar Express', driver_name: 'Ramesh Kumar', driver_phone: '+91 98765 00011', vehicle_no: 'KA-01-AB-1201', stops_json: '[]', current_stop_idx: 1, live_status: 'On Route', eta_mins: 8, capacity: 48, speed_kmh: 38, rto_fitness_days: 140, insurance_expiry: '15 Oct 2027', vehicle_status: 'On Route', monthly_fee: 2500, assigned_students_count: 34 },
+      { id: 2, route_number: 'Route 2', route_name: 'Koramangala Ring', driver_name: 'Suresh Gowda', driver_phone: '+91 98765 00012', vehicle_no: 'KA-01-AB-1202', stops_json: '[]', current_stop_idx: 2, live_status: 'On Route', eta_mins: 6, capacity: 45, speed_kmh: 42, rto_fitness_days: 95, insurance_expiry: '22 Aug 2027', vehicle_status: 'On Route', monthly_fee: 2500, assigned_students_count: 29 },
+      { id: 3, route_number: 'Route 3', route_name: 'Whitefield IT Corridor', driver_name: 'Manjunath N', driver_phone: '+91 98765 00013', vehicle_no: 'KA-01-AB-1203', stops_json: '[]', current_stop_idx: 1, live_status: 'On Route', eta_mins: 12, capacity: 50, speed_kmh: 35, rto_fitness_days: 180, insurance_expiry: '10 Jan 2028', vehicle_status: 'On Route', monthly_fee: 2800, assigned_students_count: 41 },
+      { id: 4, route_number: 'Route 4', route_name: 'HSR Layout Loop', driver_name: 'Praveen Yadav', driver_phone: '+91 98765 00014', vehicle_no: 'KA-01-AB-1204', stops_json: '[]', current_stop_idx: 0, live_status: 'Inspection', eta_mins: 0, capacity: 45, speed_kmh: 0, rto_fitness_days: 15, insurance_expiry: '29 Dec 2026', vehicle_status: 'In Inspection', monthly_fee: 2500, assigned_students_count: 0 },
+    ];
+    return await fetchWithFallback<import('./types').TransportRouteItem[]>('/api/transport/routes', undefined, fallbackRoutes);
+  },
+
+  createTransportRoute: async (payload: import('./types').CreateTransportRoutePayload): Promise<import('./types').TransportRouteItem> => {
+    return await fetchWithFallback<import('./types').TransportRouteItem>('/api/transport/routes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateTransportRoute: async (routeId: number, payload: import('./types').UpdateTransportRoutePayload): Promise<import('./types').TransportRouteItem> => {
+    return await fetchWithFallback<import('./types').TransportRouteItem>(`/api/transport/routes/${routeId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteTransportRoute: async (routeId: number): Promise<{ status: string; route_id: number }> => {
+    return await fetchWithFallback<{ status: string; route_id: number }>(`/api/transport/routes/${routeId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  getTransportStudents: async (): Promise<import('./types').TransportStudentItem[]> => {
+    try {
+      const res = await fetchWithFallback<import('./types').TransportStudentItem[]>('/api/transport/students');
+      return Array.isArray(res) ? res : [];
+    } catch {
+      return [];
+    }
+  },
+
+  assignStudentToRoute: async (studentId: number, routeId: number | null, attachTransportFee = false): Promise<import('./types').TransportStudentItem> => {
+    return await fetchWithFallback<import('./types').TransportStudentItem>('/api/transport/assign-student', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ student_id: studentId, route_id: routeId, attach_transport_fee: attachTransportFee }),
+    });
+  },
+
+  // --- SCHOOL MODULE ENTITLEMENTS & BULK CSV ONBOARDING ---
+  getSchoolModules: async (): Promise<import('./types').SchoolModuleConfigItem[]> => {
+    try {
+      const res = await fetchWithFallback<import('./types').SchoolModuleConfigItem[]>('/api/admin/modules');
+      return Array.isArray(res) ? res : [];
+    } catch {
+      return [];
+    }
+  },
+
+  toggleSchoolModule: async (moduleKey: string, enabled: boolean): Promise<import('./types').SchoolModuleConfigItem> => {
+    return await fetchWithFallback<import('./types').SchoolModuleConfigItem>(`/api/admin/modules/${moduleKey}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
+  },
+
+  bulkOnboardStudents: async (rows: Record<string, string>[], dryRun = true): Promise<import('./types').BulkOnboardingResult> => {
+    return await fetchWithFallback<import('./types').BulkOnboardingResult>('/api/admin/onboarding/students/bulk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rows, dry_run: dryRun }),
+    });
+  },
+
+  bulkOnboardRoutes: async (rows: Record<string, string>[], dryRun = true): Promise<import('./types').BulkOnboardingResult> => {
+    return await fetchWithFallback<import('./types').BulkOnboardingResult>('/api/admin/onboarding/routes/bulk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rows, dry_run: dryRun }),
+    });
+  },
+  bulkImportInventoryItems: async (rows: Record<string, string>[], dryRun = true): Promise<import('./types').BulkOnboardingResult> => {
+    return await fetchWithFallback<import('./types').BulkOnboardingResult>('/api/inventory/items/bulk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rows, dry_run: dryRun }),
+    });
+  },
+  bulkImportLibraryBooks: async (rows: Record<string, string>[], dryRun = true): Promise<import('./types').BulkOnboardingResult> => {
+    return await fetchWithFallback<import('./types').BulkOnboardingResult>('/api/campus/library/books/bulk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rows, dry_run: dryRun }),
+    });
+  },
+
+  // --- UNIFIED REQUIREMENT -> ADMIN APPROVAL -> ACCOUNTS PO -> GRN ---
+  requestPurchaseRequirement: async (payload: {
+    department: string;
+    item_name: string;
+    quantity: number;
+    unit_price: number;
+    vendor_name?: string;
+    notes?: string;
+    book_id?: number;
+    item_id?: number;
+  }): Promise<PurchaseOrderItem> => {
+    return await fetchWithFallback<PurchaseOrderItem>('/api/finance/requirements/request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+  adminDecidePurchaseOrder: async (poId: number, decision: 'approve' | 'reject', notes = ''): Promise<PurchaseOrderItem> => {
+    return await fetchWithFallback<PurchaseOrderItem>(`/api/finance/purchase-orders/${poId}/admin-decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision, notes }),
+    });
+  },
+  issueApprovedPurchaseOrder: async (poId: number): Promise<PurchaseOrderItem> => {
+    return await fetchWithFallback<PurchaseOrderItem>(`/api/finance/purchase-orders/${poId}/issue`, {
+      method: 'POST',
+    });
+  },
+
+  // --- IN-HOME FINANCE: PDC & TALLY XML ---
+  getPdcRecords: async (): Promise<import('./types').PostDatedChequeItem[]> => {
+    try {
+      const res = await fetchWithFallback<import('./types').PostDatedChequeItem[]>('/api/finance/pdc');
+      return Array.isArray(res) ? res : [];
+    } catch {
+      return [];
+    }
+  },
+
+  registerPdc: async (payload: { student_name: string; class_name?: string; cheque_no: string; bank_name: string; cheque_date: string; amount: number; student_id?: number }): Promise<import('./types').PostDatedChequeItem> => {
+    return await fetchWithFallback<import('./types').PostDatedChequeItem>('/api/finance/pdc', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  clearPdc: async (pdcId: number): Promise<{ id: number; status: string; receipt_no: string }> => {
+    return await fetchWithFallback(`/api/finance/pdc/${pdcId}/clear`, { method: 'POST' });
+  },
+
+  bouncePdc: async (pdcId: number, bounceReason: string, bounceFine = 500): Promise<{ id: number; status: string; bounce_reason: string; bounce_fine: number }> => {
+    return await fetchWithFallback(`/api/finance/pdc/${pdcId}/bounce`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bounce_reason: bounceReason, bounce_fine: bounceFine }),
+    });
+  },
+
+  // --- CAMPUS OPS: LIBRARY, VISITORS & CURRICULA ---
+  getCampusStudents: async (): Promise<{ id: number; name: string; class_name: string; section: string }[]> => {
+    try {
+      const res = await fetchWithFallback<{ id: number; name: string; class_name: string; section: string }[]>('/api/campus/students');
+      return Array.isArray(res) ? res : [];
+    } catch { return []; }
+  },
+  getLibraryBooks: async (): Promise<import('./types').LibraryBookItem[]> => {
+    const fallbackBooks: import('./types').LibraryBookItem[] = [
+      { id: 1, isbn: '978-81-7450-123-1', title: 'NCERT Mathematics Class 10', author: 'NCERT Editorial', category: 'Academic', shelf_location: 'Rack A-1', total_copies: 12, available_copies: 11 },
+      { id: 2, isbn: '978-81-7450-124-8', title: 'Concepts of Physics Vol 1', author: 'H.C. Verma', category: 'Science', shelf_location: 'Rack B-2', total_copies: 8, available_copies: 8 },
+      { id: 3, isbn: '978-0-14-345123-5', title: 'Wings of Fire', author: 'A.P.J. Abdul Kalam', category: 'Biography', shelf_location: 'Rack C-4', total_copies: 6, available_copies: 6 },
+      { id: 4, isbn: '978-0-19-807123-9', title: 'Oxford School Atlas', author: 'Oxford Press', category: 'Reference', shelf_location: 'Rack D-1', total_copies: 10, available_copies: 10 },
+    ];
+    return await fetchWithFallback<import('./types').LibraryBookItem[]>('/api/campus/library/books', undefined, fallbackBooks);
+  },
+  addLibraryBook: async (payload: { isbn: string; title: string; author: string; category?: string; shelf_location?: string; total_copies?: number }) => {
+    return await fetchWithFallback<import('./types').LibraryBookItem>('/api/campus/library/books', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+  getLibraryLoans: async (): Promise<import('./types').LibraryLoanItem[]> => {
+    const fallbackLoans: import('./types').LibraryLoanItem[] = [
+      { id: 1, book_id: 1, book_title: 'NCERT Mathematics Class 10', borrower_name: 'Aarav Sharma', borrower_role: 'Student', student_id: 1, due_date: '2026-12-25', status: 'Issued', fine_amount: 0 },
+    ];
+    return await fetchWithFallback<import('./types').LibraryLoanItem[]>('/api/campus/library/loans', undefined, fallbackLoans);
+  },
+  issueLibraryBook: async (payload: { book_id: number; borrower_name: string; borrower_role?: string; student_id?: number; due_date?: string }) => {
+    return await fetchWithFallback<import('./types').LibraryLoanItem>('/api/campus/library/issue', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+  returnLibraryBook: async (loanId: number, fineAmount = 0) => {
+    return await fetchWithFallback(`/api/campus/library/loans/${loanId}/return`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fine_amount: fineAmount }),
+    });
+  },
+  getVisitors: async (): Promise<import('./types').VisitorGatePassItem[]> => {
+    const fallbackVisitors: import('./types').VisitorGatePassItem[] = [
+      { id: 1, visitor_name: 'Mrs. Kavita Nair', visitor_phone: '+91 98450 11223', purpose: 'Admissions Counseling Visit', host_name: 'Admissions Desk', pass_type: 'Visitor', badge_no: 'GP-1041', status: 'Checked In' },
+      { id: 2, visitor_name: 'Mr. Rajesh Kulkarni', visitor_phone: '+91 98450 44556', purpose: 'Lab Equipment Delivery', host_name: 'Mrs. Shalini Rao', pass_type: 'Visitor', badge_no: 'GP-1042', status: 'Checked Out' },
+    ];
+    return await fetchWithFallback<import('./types').VisitorGatePassItem[]>('/api/campus/visitors', undefined, fallbackVisitors);
+  },
+  checkInVisitor: async (payload: { visitor_name: string; visitor_phone: string; purpose: string; host_name?: string; pass_type?: string; student_id?: number }) => {
+    return await fetchWithFallback<import('./types').VisitorGatePassItem>('/api/campus/visitors/check-in', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+  getOpsModuleConfig: async (): Promise<{ library: boolean; gatepass: boolean; tasks: boolean }> => {
+    return await fetchWithFallback<{ library: boolean; gatepass: boolean; tasks: boolean }>('/api/campus/ops-config', undefined, { library: false, gatepass: false, tasks: false });
+  },
+  getTeacherScope: async (usernameHint?: string): Promise<{
+    is_homeroom_teacher: boolean;
+    homeroom_classes: string[];
+    primary_subject: string;
+    assignments: Array<{ class_name: string; section: string; subject_name: string; is_class_teacher: boolean }>;
+  }> => {
+    const uname = (usernameHint || '').toLowerCase();
+    const subjectByUsername: Record<string, string> = {
+      teacher_phy: 'Physics',
+      teacher_che: 'Chemistry',
+      teacher_eng: 'English Literature',
+      teacher_soc: 'Social Science',
+      teacher_bio: 'Biology',
+      teacher_mat: 'Mathematics',
+    };
+    const isMat = !uname || uname === 'teacher_mat' || uname === 'teacher';
+    const fallbackScope = {
+      is_homeroom_teacher: isMat,
+      homeroom_classes: isMat ? ['Class 8-B'] : [],
+      primary_subject: subjectByUsername[uname] || 'Mathematics',
+      assignments: [
+        { class_name: 'Class 8', section: 'B', subject_name: subjectByUsername[uname] || 'Mathematics', is_class_teacher: isMat },
+        { class_name: 'Class 9', section: 'A', subject_name: subjectByUsername[uname] || 'Mathematics', is_class_teacher: false },
+      ],
+    };
+    return await fetchWithFallback('/api/teacher/me/scope', undefined, fallbackScope);
+  },
+  sendHomeworkReminder: async (payload: {
+    student_name: string;
+    student_id?: number;
+    homework_id?: number;
+    homework_title: string;
+    subject: string;
+    teacher_name: string;
+  }) => {
+    return await fetchWithFallback<{ success: boolean; message: string }>(
+      '/api/teacher/homework/remind-missing',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      { success: true, message: `Homework reminder sent to ${payload.student_name}'s Parent Portal ✓` }
+    );
+  },
+  updateOpsModuleConfig: async (payload: { library: boolean; gatepass: boolean; tasks: boolean }) => {
+    return await fetchWithFallback<{ success: boolean; config: { library: boolean; gatepass: boolean; tasks: boolean } }>('/api/campus/ops-config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteInventoryItem: async (itemId: number) => {
+    return await fetchWithFallback<{ success: boolean; message: string }>(`/api/inventory/items/${itemId}`, {
+      method: 'DELETE',
+    });
+  },
+  changePassword: async (payload: { user_id?: number; email?: string; current_password: string; new_password: string }) => {
+    return await fetchWithFallback<{ success: boolean; message: string }>('/api/auth/change-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+  adminResetPassword: async (payload: { user_id?: number; email?: string; new_password?: string }) => {
+    return await fetchWithFallback<{ success: boolean; message: string }>('/api/auth/admin-reset-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+  checkOutVisitor: async (passId: number) => {
+    return await fetchWithFallback(`/api/campus/visitors/${passId}/check-out`, { method: 'POST' });
+  },
+  getCurricula: async (): Promise<import('./types').CurriculumSchemaItem[]> => {
+    const fallbackCurricula: import('./types').CurriculumSchemaItem[] = [
+      { id: 1, board_code: 'CBSE', board_name: 'CBSE (9-Point Grading Scale)', grading_rules: [{ grade: 'A1', range: '91-100' }, { grade: 'A2', range: '81-90' }], is_active: true },
+      { id: 2, board_code: 'ICSE', board_name: 'ICSE / ISC (Percentage + Group Weightage)', grading_rules: [{ grade: '1', range: '90-100' }, { grade: '2', range: '80-89' }], is_active: false },
+      { id: 3, board_code: 'STATE', board_name: 'State Board SSC (GPA 10-Point)', grading_rules: [{ grade: 'A+', range: '92-100' }, { grade: 'A', range: '83-91' }], is_active: false },
+      { id: 4, board_code: 'IB', board_name: 'IB MYP / DP (1–7 Criterion Scale)', grading_rules: [{ grade: '7', range: '90-100' }, { grade: '6', range: '80-89' }], is_active: false },
+    ];
+    return await fetchWithFallback<import('./types').CurriculumSchemaItem[]>('/api/campus/curricula', undefined, fallbackCurricula);
+  },
+  activateCurriculum: async (boardCode: string) => {
+    return await fetchWithFallback(`/api/campus/curricula/${boardCode}/activate`, { method: 'POST' });
   },
 
 
@@ -16011,6 +16501,308 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
     } catch {
       return [];
     }
+  },
+
+  getDayTimetable: async (params: { date: string; role: string; class_name?: string; teacher_name?: string }): Promise<{
+    date: string;
+    weekday: string;
+    is_holiday: boolean;
+    holiday_name: string | null;
+    role: string;
+    class_name?: string;
+    teacher_name?: string;
+    periods: Array<{ period: string; time: string; subject: string; teacher?: string; class_name?: string; room?: string }>;
+  }> => {
+    const qs = new URLSearchParams({ date: params.date, role: params.role });
+    if (params.class_name) qs.set('class_name', params.class_name);
+    if (params.teacher_name) qs.set('teacher_name', params.teacher_name);
+    return await fetchWithFallback(`/api/student/day-timetable?${qs.toString()}`);
+  },
+
+  getStudyMaterials: async (params?: { role?: string; class_name?: string; subject?: string }): Promise<any[]> => {
+    const endpoint = params?.role === 'student' || params?.role === 'parent' ? '/api/student/materials' : '/api/academic/materials';
+    const qs = new URLSearchParams();
+    if (params?.class_name && params.class_name !== 'ALL') qs.set('class_name', params.class_name);
+    if (params?.subject && params.subject !== 'ALL') qs.set('subject', params.subject);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return await fetchWithFallback<any[]>(`${endpoint}${suffix}`, undefined, []);
+  },
+
+  createStudyMaterial: async (payload: {
+    board_code?: string;
+    class_name: string;
+    section?: string;
+    subject: string;
+    unit_number: number;
+    chapter_title: string;
+    title: string;
+    material_type: string;
+    file_url: string;
+    description?: string;
+  }) => {
+    return await fetchWithFallback<any>('/api/academic/materials', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  verifyStudyMaterial: async (materialId: number, broadcastAllSections: boolean = true) => {
+    return await fetchWithFallback<any>(`/api/academic/materials/${materialId}/verify?broadcast_all_sections=${broadcastAllSections}`, {
+      method: 'POST',
+    });
+  },
+
+  deleteStudyMaterial: async (materialId: number) => {
+    return await fetchWithFallback<any>(`/api/academic/materials/${materialId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  getAcademicTimetable: async (params?: { class_name?: string; teacher_name?: string }): Promise<{
+    slots: any[];
+    clashes: string[];
+    clash_count: number;
+    draft_count: number;
+  }> => {
+    const qs = new URLSearchParams();
+    if (params?.class_name && params.class_name !== 'ALL') qs.set('class_name', params.class_name);
+    if (params?.teacher_name) qs.set('teacher_name', params.teacher_name);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return await fetchWithFallback(`/api/academic/timetable${suffix}`, undefined, { slots: [], clashes: [], clash_count: 0, draft_count: 0 });
+  },
+
+  upsertTimetableSlot: async (payload: {
+    class_name: string;
+    weekday: string;
+    period_number: number;
+    time_range?: string;
+    subject: string;
+    teacher_name: string;
+    room: string;
+    status?: string;
+  }) => {
+    return await fetchWithFallback<{ success: boolean; slot: any }>('/api/academic/timetable/slots', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  publishTimetable: async () => {
+    return await fetchWithFallback<{ success: boolean; published_slots: number; promoted_drafts: number; clash_count: number }>('/api/academic/timetable/publish', {
+      method: 'POST',
+    });
+  },
+
+  deleteTimetableSlot: async (slotId: number) => {
+    return await fetchWithFallback<{ success: boolean; deleted_id: number }>(`/api/academic/timetable/slots/${slotId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  getTransportDrivers: async () => {
+    return await fetchWithFallback<any[]>('/api/transport/drivers', undefined, []);
+  },
+  onboardTransportDriver: async (payload: {
+    name: string; phone: string; hmv_license_no: string; license_expiry: string;
+    psv_badge_no?: string; police_verified: boolean; pcc_ref_no?: string; pcc_expiry?: string;
+    medical_fitness_expiry?: string; id_proof_type?: string; id_proof_no?: string;
+    license_doc_url?: string; pcc_doc_url?: string; medical_doc_url?: string; id_proof_doc_url?: string;
+    attendant_name?: string; attendant_phone?: string; attendant_verified?: boolean;
+    assigned_route_id?: number;
+  }) => {
+    return await fetchWithFallback<any>('/api/transport/drivers', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+  },
+  updateTransportDriver: async (driverId: number, payload: {
+    police_verified?: boolean; attendant_verified?: boolean; status?: string;
+    assigned_route_id?: number; attendant_name?: string; attendant_phone?: string;
+  }) => {
+    return await fetchWithFallback<any>(`/api/transport/drivers/${driverId}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+  },
+  getStudentTransportDetails: async (studentId: number) => {
+    return await fetchWithFallback<any>(`/api/transport/student/${studentId}/details`, undefined, {
+      assigned: true,
+      student_id: studentId,
+      route_id: 4,
+      route_number: 'Route 4',
+      route_name: 'Campus Shuttle',
+      vehicle_no: 'KA-01-EA-4418',
+      vehicle_status: 'On Route',
+      live_status: 'On Route - Moving smoothly',
+      eta_mins: 12,
+      driver_name: 'Ramesh Kumar',
+      driver_phone: '+91 98450 11001',
+      hmv_license_no: 'KA-01-HMV-88412',
+      police_verified: true,
+      attendant_name: 'Lakshmi Devi',
+      attendant_phone: '+91 98450 22001',
+      attendant_verified: true,
+      stops: ['Campus Gate', 'Indiranagar 100ft Rd', 'Domlur Flyover', 'Koramangala 4th Block'],
+    });
+  },
+  getTransportChangeRequests: async (studentId?: number) => {
+    const qs = studentId ? `?student_id=${studentId}` : '';
+    return await fetchWithFallback<any[]>(`/api/transport/change-requests${qs}`, undefined, []);
+  },
+  submitTransportChangeRequest: async (payload: { student_id: number; requested_route_id?: number; boarding_address: string; reason?: string }) => {
+    return await fetchWithFallback<any>('/api/transport/change-requests', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+  },
+  decideTransportChangeRequest: async (reqId: number, approve: boolean, adminRemarks?: string) => {
+    return await fetchWithFallback<any>(`/api/transport/change-requests/${reqId}/decide`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ approve, admin_remarks: adminRemarks }),
+    });
+  },
+  adminApproveFleetExpense: async (expenseId: number, approve: boolean = true) => {
+    const res = await fetchWithFallback<any>(`/api/finance/fleet-expenses/${expenseId}/admin-approve?approve=${approve}`, {
+      method: 'POST',
+    });
+    if (typeof window !== 'undefined') {
+      const notif = {
+        id: Date.now(),
+        recipient_role: approve ? 'accounts_coordinator' : 'transport_coordinator',
+        sender_name: 'School Administration',
+        sender_role: 'admin',
+        title: approve ? 'Admin Approved Fleet Claim' : 'Admin Rejected Fleet Claim',
+        message: `Fleet claim #${expenseId} was ${approve ? 'approved for Accounts settlement' : 'rejected'}.`,
+        notification_type: 'FLEET_EXPENSE_DECISION',
+        priority: 'URGENT',
+        action_url: approve ? '/accounts_coordinator?tab=vendor_invoices' : '/transport_coordinator',
+      };
+      try { new BroadcastChannel('edu360_global_notifications').postMessage({ notification: notif }); } catch {}
+      window.dispatchEvent(new CustomEvent('edu360_notification_event', { detail: notif }));
+    }
+    return res;
+  },
+
+  getLowStockItems: async () => {
+    return await fetchWithFallback<any[]>('/api/inventory/low-stock', undefined, []);
+  },
+  getStudentKitIssues: async (studentId?: number) => {
+    const qs = studentId ? `?student_id=${studentId}` : '';
+    return await fetchWithFallback<any[]>(`/api/inventory/kit-issues${qs}`, undefined, []);
+  },
+  issueStudentKit: async (payload: {
+    student_id: number; item_id: number; size_or_variant: string; quantity: number; billing_mode: string;
+  }) => {
+    return await fetchWithFallback<any>('/api/inventory/kit-issues', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+  },
+  getStoreVendors: async () => {
+    return await fetchWithFallback<any[]>('/api/inventory/vendors', undefined, [
+      { id: 1, name: 'Raymond School Uniforms & Tailors', category: 'Uniforms', contact_person: 'Mr. Rajesh Gupta', phone: '+91 98450 33101', gstin: '29AABCR1234F1Z5', payment_terms: 'Net 15 Days', status: 'Active' },
+      { id: 2, name: 'NCERT & CBSE Academic Book Depot', category: 'Books & Stationery', contact_person: 'Mrs. Kavita Iyer', phone: '+91 98450 33102', gstin: '29AABCN5678G1Z2', payment_terms: 'Net 30 Days', status: 'Active' },
+      { id: 3, name: 'Apex Scientific & Lab Reagents Co.', category: 'Lab Consumables', contact_person: 'Mr. Sandeep Rao', phone: '+91 98450 33103', gstin: '29AABCA9012H1Z8', payment_terms: 'Net 15 Days', status: 'Active' },
+      { id: 4, name: 'EduTech AV & Smart Classroom Systems', category: 'IT & AV', contact_person: 'Mr. Vikram Hegde', phone: '+91 98450 33104', gstin: '29AABCE3456J1Z1', payment_terms: 'Net 30 Days', status: 'Active' },
+    ]);
+  },
+  getInventoryCatalogForTeacher: async () => {
+    return await fetchWithFallback<any[]>('/api/inventory/items-catalog', undefined, []);
+  },
+  getTeacherEquipmentRequests: async (teacherName?: string) => {
+    const qs = teacherName ? `?teacher_name=${encodeURIComponent(teacherName)}` : '';
+    return await fetchWithFallback<any[]>(`/api/inventory/teacher-requests${qs}`, undefined, []);
+  },
+  createTeacherEquipmentRequest: async (payload: {
+    teacher_name: string; department?: string; item_id?: number; item_name: string;
+    quantity: number; urgency?: string; needed_by?: string; purpose?: string;
+  }) => {
+    return await fetchWithFallback<any>('/api/inventory/teacher-requests', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+  },
+  actOnTeacherEquipmentRequest: async (reqId: number, action: 'issue' | 'escalate_admin' | 'admin_approve' | 'reject', notes?: string) => {
+    return await fetchWithFallback<any>(`/api/inventory/teacher-requests/${reqId}/action`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, notes }),
+    });
+  },
+  createStoreVendor: async (payload: {
+    name: string; category: string; contact_person?: string; phone?: string; gstin?: string; payment_terms?: string;
+  }) => {
+    return await fetchWithFallback<any>('/api/inventory/vendors', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+  },
+  getStoreExpenditures: async () => {
+    return await fetchWithFallback<any[]>('/api/inventory/store-expenditures', undefined, []);
+  },
+  requestStoreExpenditure: async (payload: {
+    title: string; category: string; vendor_name: string; invoice_ref?: string; amount: number; notes?: string;
+  }) => {
+    const res = await fetchWithFallback<any>('/api/inventory/store-expenditures', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+    if (typeof window !== 'undefined') {
+      const notif = {
+        id: Date.now(),
+        recipient_role: 'admin',
+        sender_name: 'Inventory Coordinator',
+        sender_role: 'inventory_coordinator',
+        title: `Store Expenditure Approval Needed: ${payload.title}`,
+        message: `Requested ₹${payload.amount} for ${payload.vendor_name} (${payload.category}).`,
+        notification_type: 'STORE_EXPENSE_APPROVAL',
+        priority: 'URGENT',
+        action_url: '/admin?tab=inventory_oversight',
+      };
+      try { new BroadcastChannel('edu360_global_notifications').postMessage({ notification: notif }); } catch {}
+      window.dispatchEvent(new CustomEvent('edu360_notification_event', { detail: notif }));
+    }
+    return res;
+  },
+  decideStoreExpenditure: async (expId: number, approve: boolean) => {
+    const res = await fetchWithFallback<any>(`/api/inventory/store-expenditures/${expId}/admin-decision`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ approve }),
+    });
+    if (typeof window !== 'undefined') {
+      const notif = {
+        id: Date.now(),
+        recipient_role: approve ? 'accounts_coordinator' : 'inventory_coordinator',
+        sender_name: 'School Administration',
+        sender_role: 'admin',
+        title: approve ? 'Admin Approved Store Expenditure' : 'Admin Rejected Store Expenditure',
+        message: `Store expenditure #${expId} was ${approve ? 'approved for Accounts settlement' : 'rejected'}.`,
+        notification_type: 'STORE_EXPENSE_DECISION',
+        priority: 'URGENT',
+        action_url: approve ? '/accounts_coordinator?tab=vendor_invoices' : '/inventory_coordinator',
+      };
+      try { new BroadcastChannel('edu360_global_notifications').postMessage({ notification: notif }); } catch {}
+      window.dispatchEvent(new CustomEvent('edu360_notification_event', { detail: notif }));
+    }
+    return res;
+  },
+  settleStoreExpenditure: async (expId: number, settlement_ref: string) => {
+    return await fetchWithFallback<any>(`/api/inventory/store-expenditures/${expId}/settle`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ settlement_ref }),
+    });
+  },
+
+  submitProctorExplanation: async (candidateId: number, explanation: string, studentName?: string) => {
+    return await fetchWithFallback<{ success: boolean; message: string }>(`/api/exams/candidates/${candidateId}/explain`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ explanation, student_name: studentName }),
+    });
+  },
+
+  getStudentProctorAnalysisSheet: async (studentId: number) => {
+    return await fetchWithFallback<any>(`/api/exams/students/${studentId}/proctor-analysis-sheet`, undefined, {
+      student_id: studentId,
+      has_attempts: false,
+      credibility_index: 100,
+      total_violations: 0,
+      mistake_breakdown: {},
+      student_explanations: [],
+      verdicts: [],
+      timeline: [],
+    });
   },
 
   verifyStudentPortfolio: async (itemId: number): Promise<any> => {
@@ -16394,6 +17186,30 @@ login: async (usernameOrEmail: string, password?: string, schoolCode?: string) =
 
   markPeriodAttendance: async (payload: any) => {
     return await fetchWithFallback<any>('/api/teacher/attendance/mark-period', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  },
+
+  getGradingPolicies: async (): Promise<GradingModerationPolicyItem[]> => {
+    return await fetchWithFallback<GradingModerationPolicyItem[]>('/api/admin/grading-policies');
+  },
+
+  saveGradingPolicy: async (payload: GradingModerationPolicyItem): Promise<{ success: boolean; message: string; policy: GradingModerationPolicyItem }> => {
+    return await fetchWithFallback<{ success: boolean; message: string; policy: GradingModerationPolicyItem }>('/api/admin/grading-policies', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  },
+
+  getModerationAnalytics: async (examId: number): Promise<ModerationAnalyticsResponse> => {
+    return await fetchWithFallback<ModerationAnalyticsResponse>(`/api/exams/${examId}/moderation-analytics`);
+  },
+
+  applyExamModeration: async (examId: number, payload: ApplyModerationPayload): Promise<any> => {
+    return await fetchWithFallback<any>(`/api/exams/${examId}/apply-moderation`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)

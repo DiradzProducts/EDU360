@@ -4,6 +4,7 @@ export type InstitutionalRole =
   | 'exam_coordinator'
   | 'transport_coordinator'
   | 'inventory_coordinator'
+  | 'operation_coordinator'
   | 'admissions_coordinator'
   | 'accounts_coordinator'
   | 'teacher'
@@ -424,6 +425,12 @@ export interface TriageAlert {
   action_endpoint: string;
   resolved: boolean;
   resolution_note?: string;
+  assigned_task_id?: number | null;
+  assigned_to_role?: string | null;
+  assigned_instruction?: string | null;
+  source_role?: string | null;
+  escalation_type?: string | null;
+  entity_ref?: string | null;
   created_at: string;
 }
 
@@ -830,6 +837,7 @@ export interface InventoryRecord {
   unit_cost?: number;
   location: string;
   condition?: string;
+  buffer_set_by?: string;
   amc_vendor?: string | null;
   amc_valid_until?: string | null;
   last_audited: string;
@@ -1953,6 +1961,203 @@ export interface StudentAcademicBreakdownResponse {
   overall_grade: string;
   performance_badge: string;
   subjects: SubjectAcademicBreakdown[];
+}
+
+export interface TransportRouteItem {
+  id: number;
+  route_number: string;
+  route_name: string;
+  driver_name: string;
+  driver_phone: string;
+  vehicle_no: string;
+  stops_json: string;
+  current_stop_idx: number;
+  live_status: string;
+  eta_mins: number;
+  capacity: number;
+  speed_kmh: number;
+  rto_fitness_days: number;
+  insurance_expiry?: string | null;
+  vehicle_status: string;
+  monthly_fee?: number;
+  assigned_students_count: number;
+}
+
+export interface CreateTransportRoutePayload {
+  route_number: string;
+  route_name: string;
+  driver_name: string;
+  driver_phone: string;
+  vehicle_no: string;
+  capacity?: number;
+  rto_fitness_days?: number;
+  insurance_expiry?: string;
+  vehicle_status?: string;
+}
+
+export interface UpdateTransportRoutePayload {
+  vehicle_status?: string;
+  speed_kmh?: number;
+  rto_fitness_days?: number;
+  driver_name?: string;
+  driver_phone?: string;
+  route_name?: string;
+}
+
+export interface TransportStudentItem {
+  id: number;
+  name: string;
+  class_name: string;
+  section: string;
+  roll_no?: string | null;
+  bus_route_id?: number | null;
+  route_label?: string | null;
+}
+
+export interface SchoolModuleConfigItem {
+  id: number;
+  module_key: string;
+  label: string;
+  category: string;
+  description?: string | null;
+  enabled: boolean;
+}
+
+export interface BulkOnboardingResult {
+  dry_run: boolean;
+  total_rows: number;
+  valid_count: number;
+  duplicate_count: number;
+  error_count: number;
+  errors: string[];
+  inserted_count: number;
+}
+
+export interface PostDatedChequeItem {
+  id: number;
+  student_id?: number | null;
+  student_name: string;
+  class_name: string;
+  cheque_no: string;
+  bank_name: string;
+  cheque_date: string;
+  amount: number;
+  status: 'Pending' | 'Cleared' | 'Bounced';
+  bounce_reason?: string | null;
+  bounce_fine: number;
+  receipt_no?: string | null;
+}
+
+export interface LibraryBookItem {
+  id: number;
+  isbn: string;
+  title: string;
+  author: string;
+  category: string;
+  shelf_location: string;
+  total_copies: number;
+  available_copies: number;
+}
+
+export interface LibraryLoanItem {
+  id: number;
+  book_id: number;
+  book_title: string;
+  borrower_name: string;
+  borrower_role: string;
+  student_id?: number | null;
+  due_date: string;
+  status: string;
+  fine_amount: number;
+}
+
+export interface VisitorGatePassItem {
+  id: number;
+  visitor_name: string;
+  visitor_phone: string;
+  purpose: string;
+  host_name: string;
+  pass_type: string;
+  badge_no: string;
+  status: string;
+  checked_in_at?: string | null;
+  checked_out_at?: string | null;
+}
+
+export interface CurriculumSchemaItem {
+  id: number;
+  board_code: string;
+  board_name: string;
+  grading_rules: Record<string, string | number>[];
+  is_active: boolean;
+}
+
+export interface GradingModerationPolicyItem {
+  id?: number;
+  class_group: string;
+  pass_percentage: number;
+  grading_scheme: string;
+  grading_scale_json?: string | null;
+  allow_grace_marks: boolean;
+  max_grace_per_subject: number;
+  max_cohort_moderation_pct: number;
+  require_admin_approval_above_pct: number;
+  updated_by?: string;
+  updated_at?: string | null;
+}
+
+export interface ModerationAnalyticsResponse {
+  success: boolean;
+  exam: {
+    id: number;
+    title: string;
+    subject: string;
+    class_name: string;
+    section?: string;
+    total_marks: number;
+    is_locked: boolean;
+    is_moderated: boolean;
+  };
+  policy: GradingModerationPolicyItem;
+  stats: {
+    graded_count: number;
+    mean_pct: number;
+    median_pct: number;
+    pass_rate_pct: number;
+    highest_pct: number;
+    lowest_pct: number;
+    pass_marks: number;
+    buckets: { failing: number; passing: number; merit: number; distinction: number };
+  };
+  borderline_students: Array<{
+    submission_id: number;
+    student_id: number;
+    name: string;
+    roll_no: string;
+    final_marks: number;
+    marks_needed_to_pass: number;
+  }>;
+  students: Array<{
+    submission_id: number;
+    student_id: number;
+    name: string;
+    roll_no: string;
+    raw_marks: number;
+    moderation_delta: number;
+    grace_marks: number;
+    final_marks: number;
+    percentage: number;
+    is_passing: boolean;
+    moderation_reason?: string | null;
+  }>;
+}
+
+export interface ApplyModerationPayload {
+  mode: 'COHORT_BONUS' | 'COHORT_SCALE_PCT' | 'GRACE_BORDERLINE';
+  value: number;
+  reason: string;
+  student_ids?: number[];
+  preview_only?: boolean;
 }
 
 

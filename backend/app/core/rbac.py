@@ -16,7 +16,8 @@ from app.core.security import decode_access_token
 ADMIN_ROLES = {"admin", "principal", "super_admin"}
 COORDINATOR_ROLES = {
     "academic_coordinator", "exam_coordinator", "transport_coordinator",
-    "inventory_coordinator", "admissions_coordinator", "accounts_coordinator"
+    "inventory_coordinator", "admissions_coordinator", "accounts_coordinator",
+    "operation_coordinator"
 }
 ALL_STAFF_ROLES = ADMIN_ROLES | COORDINATOR_ROLES | {"teacher"}
 

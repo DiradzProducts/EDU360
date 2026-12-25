@@ -14,7 +14,8 @@ from app.models.models import (
     StaffMember, InventoryItem, PTMEvent, PaymentTransaction, FeeDefaulter,
     LeaveRequest, SecurityAuditLog, SubstitutionSlot, AttendanceRecord,
     SubjectAttendanceEntry, AcademicSubject, CurriculumPacing, StaffPermission,
-    FeeStructure, FeeMilestone, HallTicket, ExamSchedule, PayrollBatch, FocusTable
+    FeeStructure, FeeMilestone, HallTicket, ExamSchedule, PayrollBatch, FocusTable,
+    GradingModerationPolicy
 )
 from app.routers.notifications import create_system_notification
 from app.core.rbac import require_admin, require_staff, require_role
@@ -237,11 +238,9 @@ async def get_triage_alerts(db: AsyncSession = Depends(get_db)):
     query = (
         select(TriageAlert)
         .where(
-            ~TriageAlert.category.in_(["transport", "inventory"]),
-            ~TriageAlert.title.ilike("%bus%"),
-            ~TriageAlert.title.ilike("%telemetry delay%"),
             ~TriageAlert.title.ilike("%board exam%"),
-            ~TriageAlert.title.ilike("%loc verification%")
+            ~TriageAlert.title.ilike("%loc verification%"),
+            TriageAlert.category.notin_(["attendance", "operations", "fees", "finance"]),
         )
         .order_by(TriageAlert.resolved.asc(), TriageAlert.id.desc())
     )
@@ -254,16 +253,260 @@ async def execute_triage_action(alert_id: int, req: TriageActionRequest, db: Asy
     alert = result.scalars().first()
     if not alert:
         raise HTTPException(status_code=404, detail="Alert not found")
-    
+
+    decision_note = (req.notes or "").strip()
+    src_role = (alert.source_role or "").lower().strip()
+    title_low = (alert.title or "").lower()
+    downstream_summary = []
+
+    # 1. Inventory PO Approval shortcut if escalation references a PO number
+    if src_role == "inventory_coordinator" or "po-" in title_low or (alert.entity_ref or "").startswith("PO-"):
+        import re as _re
+        po_match = _re.search(r"PO-\d{4}-[A-Z]+-\d+", f"{alert.entity_ref or ''} {alert.title or ''}", _re.IGNORECASE)
+        if po_match:
+            from app.models.models import PurchaseOrder
+            po_num = po_match.group(0).upper()
+            po_res = await db.execute(select(PurchaseOrder).where(PurchaseOrder.po_number == po_num))
+            po_obj = po_res.scalars().first()
+            if po_obj and po_obj.status == "Pending Admin Approval":
+                po_obj.status = "Admin Approved"
+                downstream_summary.append(f"PO {po_num} approved & routed to Accounts")
+                try:
+                    await create_system_notification(
+                        db=db,
+                        recipient_role="accounts_coordinator",
+                        sender_name="Dr. Sunita Kapoor (Principal)",
+                        sender_role="admin",
+                        title=f"PO Approved for Wire: {po_num}",
+                        message=f"Principal approved urgent PO {po_num} (₹{po_obj.total_amount:,.0f}). {decision_note}",
+                        notification_type="PO_APPROVED_FOR_ACCOUNTS",
+                        priority="HIGH",
+                        action_url="/accounts_coordinator",
+                    )
+                except Exception:
+                    pass
+
+    # 2. Teacher / Remedial Escalation -> Warn / Summon Parent directly
+    if src_role == "teacher" or alert.category == "remedial_escalation" or "remedial" in title_low or "absence" in title_low:
+        try:
+            await create_system_notification(
+                db=db,
+                recipient_role="parent",
+                sender_name="Dr. Sunita Kapoor (Principal)",
+                sender_role="admin",
+                title=f"Principal Notice: {alert.title}",
+                message=decision_note or f"Principal Office follow-up required: {alert.description}",
+                notification_type="PRINCIPAL_REMEDIAL_WARNING",
+                priority="HIGH",
+                action_url="/parent",
+            )
+            downstream_summary.append("Parent notified by Principal")
+        except Exception:
+            pass
+
+    # 3. Notify original sender role with Principal's decision
+    if src_role and src_role != "admin":
+        try:
+            await create_system_notification(
+                db=db,
+                recipient_role=src_role,
+                sender_name="Dr. Sunita Kapoor (Principal)",
+                sender_role="admin",
+                title=f"Principal Decision: {alert.title}",
+                message=decision_note or f"Escalation resolved ({alert.action_label}).",
+                notification_type="ESCALATION_DECISION",
+                priority="HIGH",
+                action_url=f"/{src_role}",
+            )
+            downstream_summary.append(f"Decision sent to {src_role.replace('_', ' ')}")
+        except Exception:
+            pass
+
     alert.resolved = True
-    alert.resolution_note = req.notes or f"Action '{alert.action_label}' executed at {datetime.datetime.utcnow().strftime('%H:%M:%S UTC')}."
+    suffix = f" ({'; '.join(downstream_summary)})" if downstream_summary else ""
+    alert.resolution_note = (decision_note or f"Action '{alert.action_label}' executed") + suffix
     await db.commit()
     await db.refresh(alert)
     return {
         "success": True,
-        "message": f"Triage action completed: {alert.action_label}",
+        "message": f"Resolved{suffix}",
         "alert": alert
     }
+
+
+class AssignTriageTaskRequest(BaseModel):
+    instruction: str
+    assigned_to_role: str = "academic_coordinator"
+    assigned_to_name: Optional[str] = None
+
+
+@router.post("/triage/{alert_id}/assign-task", response_model=TriageAlertResponse)
+async def assign_triage_to_task(
+    alert_id: int,
+    req: AssignTriageTaskRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Persist an Admin instruction as an AdminTask for the target role; auto-resolves this alert when task is Completed."""
+    alert = await db.get(TriageAlert, alert_id)
+    if not alert:
+        raise HTTPException(status_code=404, detail="Escalation alert not found")
+
+    role_domain_map = {
+        "teacher": "teacher",
+        "academic_coordinator": "academic",
+        "exam_coordinator": "exam",
+        "accounts_coordinator": "finance",
+        "admissions_coordinator": "admissions",
+        "transport_coordinator": "transport",
+        "inventory_coordinator": "inventory",
+    }
+    role_default_name = {
+        "teacher": "Mrs. Ananya Verma",
+        "academic_coordinator": "Prof. Rajeshwari Nair",
+        "exam_coordinator": "Dr. Kavita Rao",
+        "accounts_coordinator": "Mr. Arvind Krishnan",
+        "admissions_coordinator": "Ms. Priya Nair",
+        "transport_coordinator": "Mr. Vikram Malhotra",
+        "inventory_coordinator": "Mrs. Shalini Rao",
+    }
+    target_role = req.assigned_to_role.strip().lower()
+    assignee_name = (req.assigned_to_name or role_default_name.get(target_role, "Coordinator")).strip()
+    domain = role_domain_map.get(target_role, "executive")
+    instruction = req.instruction.strip()
+
+    task = AdminTask(
+        title=f"Principal Directive: {alert.title}",
+        description=instruction,
+        category="urgent",
+        domain=domain,
+        due_date="Today, EOD",
+        assigned_to=assignee_name,
+        assigned_to_role=target_role,
+        created_by_name="Dr. Sunita Kapoor (Principal)",
+        created_by_role="admin",
+        status="Pending",
+        priority="High",
+        sla_hours=24,
+        is_auto_generated=True,
+    )
+    db.add(task)
+    await db.flush()
+
+    alert.assigned_task_id = task.id
+    alert.assigned_to_role = target_role
+    alert.assigned_instruction = instruction
+    alert.resolved = False
+    await db.commit()
+    await db.refresh(alert)
+
+    try:
+        await create_system_notification(
+            db=db,
+            recipient_role=target_role,
+            sender_name="Dr. Sunita Kapoor (Principal)",
+            sender_role="admin",
+            title=f"Principal Instruction: {alert.title}",
+            message=instruction,
+            notification_type="PRINCIPAL_DIRECTIVE",
+            priority="URGENT",
+            action_url=f"/{target_role}",
+            metadata_dict={"task_id": task.id, "alert_id": alert.id},
+        )
+    except Exception:
+        pass
+
+    return alert
+
+
+class StaffEscalationCreate(BaseModel):
+    title: str
+    description: str
+    role_label: str = "Coordinator"
+    sender_name: str = "Staff Member"
+    level: str = "red"
+    source_role: Optional[str] = None
+    escalation_type: Optional[str] = None
+    entity_ref: Optional[str] = None
+
+
+def _infer_source_role(role_label: str, explicit: Optional[str]) -> str:
+    if explicit and explicit.strip():
+        return explicit.strip().lower()
+    rl = (role_label or "").lower()
+    if "academic" in rl:
+        return "academic_coordinator"
+    if "exam" in rl:
+        return "exam_coordinator"
+    if "account" in rl or "bursar" in rl:
+        return "accounts_coordinator"
+    if "admission" in rl:
+        return "admissions_coordinator"
+    if "transport" in rl:
+        return "transport_coordinator"
+    if "inventory" in rl or "store" in rl:
+        return "inventory_coordinator"
+    if "teacher" in rl or "faculty" in rl:
+        return "teacher"
+    return "coordinator"
+
+
+def _infer_action_label(src_role: str, title: str) -> str:
+    t = (title or "").lower()
+    if src_role == "inventory_coordinator":
+        return "Approve Urgent PO & Route to Accounts" if "po" in t or "stock" in t else "Approve Damage Recovery / Action"
+    if src_role == "accounts_coordinator":
+        return "Authorize Waiver / TC Hold"
+    if src_role == "admissions_coordinator":
+        return "Approve Seat / Conditional Admission"
+    if src_role == "transport_coordinator":
+        return "Approve Safety Action / Route Override"
+    if src_role == "academic_coordinator":
+        return "Send Principal Warning / Approve Cover"
+    if src_role == "exam_coordinator":
+        return "Approve Moderation / Mandate Deadline"
+    if src_role == "teacher":
+        return "Warn / Summon Parent"
+    return "Resolve & Notify Sender"
+
+
+@router.post("/escalations", response_model=TriageAlertResponse)
+async def create_staff_escalation(req: StaffEscalationCreate, db: AsyncSession = Depends(get_db)):
+    """Universal Escalate-to-Admin endpoint for all staff & coordinator roles (blocked for parent/student)."""
+    src_role = _infer_source_role(req.role_label, req.source_role)
+    act_label = _infer_action_label(src_role, req.title)
+    alert = TriageAlert(
+        level="red" if req.level == "red" else "orange",
+        category="escalations",
+        title=f"[{req.role_label}] {req.title.strip()}",
+        description=f"Escalated by {req.sender_name}: {req.description.strip()}",
+        count_affected=1,
+        action_label=act_label,
+        action_endpoint="/api/admin/triage",
+        resolved=False,
+        source_role=src_role,
+        escalation_type=req.escalation_type,
+        entity_ref=req.entity_ref,
+    )
+    db.add(alert)
+    await db.commit()
+    await db.refresh(alert)
+
+    try:
+        await create_system_notification(
+            db=db,
+            recipient_role="admin",
+            sender_name=req.sender_name,
+            sender_role="coordinator",
+            title=alert.title,
+            message=req.description.strip(),
+            notification_type="STAFF_ESCALATION",
+            priority="URGENT" if alert.level == "red" else "HIGH",
+            action_url="/admin?tab=triage",
+        )
+    except Exception:
+        pass
+
+    return alert
 
 # --- 2. Admin & Coordinator Operational Task Manager ---
 @router.get("/tasks", response_model=list[AdminTaskResponse])
@@ -274,7 +517,7 @@ async def list_admin_tasks(
     is_escalated: Optional[bool] = None,
     db: AsyncSession = Depends(get_db)
 ):
-    query = select(AdminTask).where(~AdminTask.domain.in_(["transport", "inventory"]))
+    query = select(AdminTask)
     if domain and domain.lower() != "all":
         query = query.where(AdminTask.domain == domain.lower())
     if status and status.lower() != "all":
@@ -289,7 +532,7 @@ async def list_admin_tasks(
 
 @router.get("/tasks/executive-cockpit", response_model=TaskExecutiveCockpitResponse)
 async def get_task_executive_cockpit(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(AdminTask).where(~AdminTask.domain.in_(["transport", "inventory"])).order_by(AdminTask.id.desc()))
+    result = await db.execute(select(AdminTask).order_by(AdminTask.id.desc()))
     tasks = result.scalars().all()
 
     total_open = sum(1 for t in tasks if (t.status or "").lower() not in ["completed", "done"])
@@ -397,6 +640,21 @@ async def delete_admin_task(task_id: int, db: AsyncSession = Depends(get_db)):
     )
     return {"success": True, "message": f"Task #{task_id} deleted successfully."}
 
+async def _auto_resolve_linked_triage_alerts(db: AsyncSession, task: AdminTask) -> None:
+    """Auto-resolve any TriageAlert linked to a task when that task is completed or approved."""
+    if (task.status or "").lower() not in ("completed", "done"):
+        return
+    linked_res = await db.execute(
+        select(TriageAlert).where(
+            TriageAlert.resolved == False,
+            (TriageAlert.assigned_task_id == task.id) | (TriageAlert.action_endpoint.like(f"%taskId={task.id}%")),
+        )
+    )
+    for linked_alert in linked_res.scalars().all():
+        linked_alert.resolved = True
+        linked_alert.resolution_note = f"Resolved by {task.assigned_to} (Task #{task.id} marked {task.status})"
+
+
 @router.patch("/tasks/{task_id}", response_model=AdminTaskResponse)
 async def update_admin_task(task_id: int, task_up: AdminTaskUpdate, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(AdminTask).where(AdminTask.id == task_id))
@@ -410,6 +668,8 @@ async def update_admin_task(task_id: int, task_up: AdminTaskUpdate, db: AsyncSes
             setattr(task, key, val)
     
     task.updated_at = datetime.datetime.utcnow()
+    await _auto_resolve_linked_triage_alerts(db, task)
+
     await db.commit()
     await db.refresh(task)
     return task
@@ -526,6 +786,7 @@ async def approve_task(task_id: int, req: ApproveTaskRequest, db: AsyncSession =
     task.approved_by = req.approved_by or "Administrator"
     task.approved_at = datetime.datetime.utcnow()
     task.updated_at = datetime.datetime.utcnow()
+    await _auto_resolve_linked_triage_alerts(db, task)
     
     _add_audit_log(
         actor_name=task.approved_by,
@@ -1521,6 +1782,7 @@ class ConvertEnquiryPayload(BaseModel):
     is_sibling_link: Optional[bool] = False
     sibling_student_id: Optional[int] = None
     sibling_discount_pct: Optional[float] = 15.0
+    bus_route_id: Optional[int] = None
 
 async def _next_sequential_roll_no(db: AsyncSession, class_name: str, section: str) -> str:
     """Compute the next sequential numeric roll number within a class and section."""
@@ -1606,7 +1868,7 @@ async def _provision_student_onboarding(
             email=target_st_email,
             role="student",
             school_code="EDU-GLOBAL-360",
-            password="Password123",
+            password=hash_password("Password123"),
             phone=new_student.guardian_phone,
             avatar="https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?w=150"
         )
@@ -1627,7 +1889,7 @@ async def _provision_student_onboarding(
             email=target_pr_email,
             role="parent",
             school_code="EDU-GLOBAL-360",
-            password="Password123",
+            password=hash_password("Password123"),
             phone=new_student.guardian_phone,
             avatar="https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150"
         )
@@ -1712,13 +1974,39 @@ async def convert_enquiry_to_student(
         guardian_phone=enquiry.phone or "+91 90000 00000",
         guardian_email=safe_guardian_email,
         attendance_pct=100.0,
-        bus_route_id=None,
+        bus_route_id=payload.bus_route_id if payload else None,
         academic_average_pct=85.0,
         admission_date=datetime.date.today().isoformat(),
         status="Active"
     )
     db.add(new_student)
     await db.flush()
+
+    if new_student.bus_route_id:
+        from app.models.models import BusRoute
+        bus_route = await db.get(BusRoute, new_student.bus_route_id)
+        if bus_route:
+            db.add(FeeMilestone(
+                student_id=new_student.id,
+                title=f"Transport Fee · {bus_route.route_number}",
+                amount=bus_route.monthly_fee if bus_route.monthly_fee is not None else 2500.0,
+                due_date="Monthly / Term",
+                status="Pending",
+            ))
+            try:
+                await create_system_notification(
+                    db=db,
+                    sender_name="Admissions Coordinator",
+                    sender_role="admissions_coordinator",
+                    recipient_role="transport_coordinator",
+                    title=f"New Student Transport Opt-In: {new_student.name}",
+                    message=f"{new_student.name} ({new_student.class_name}-{new_student.section}) opted for {bus_route.route_number} · {bus_route.route_name}. Issue bus pass.",
+                    notification_type="NEW_STUDENT_TRANSPORT",
+                    priority="HIGH",
+                    action_url="/transport_coordinator",
+                )
+            except Exception:
+                pass
 
     # Promote Candidate Intake Documents to Official SIS Vault (Pending Admin Seal)
     doc_slug = new_student.name.lower().replace(" ", "_")
@@ -1973,6 +2261,7 @@ class DirectEnrollPayload(BaseModel):
     is_sibling_link: Optional[bool] = False
     sibling_student_id: Optional[int] = None
     sibling_discount_pct: Optional[float] = 15.0
+    bus_route_id: Optional[int] = None
 
 @router.post("/crm/direct-enroll")
 async def direct_enroll_or_forward_vip(
@@ -2668,13 +2957,24 @@ async def initiate_exit_clearance(req: ExitClearanceInitiateRequest, db: AsyncSe
     has_unpaid_fees = unpaid_fees_res.scalars().first() is not None
     actual_fee_cleared = False if has_unpaid_fees else req.fee_cleared
 
+    # Check active LibraryLoan records so students with unreturned books aren't blindly marked library_cleared
+    from app.models.models import LibraryLoan
+    unreturned_books_res = await db.execute(
+        select(LibraryLoan).where(
+            LibraryLoan.student_id == student.id,
+            LibraryLoan.status == "Issued"
+        )
+    )
+    has_unreturned_books = unreturned_books_res.scalars().first() is not None
+    actual_library_cleared = False if has_unreturned_books else req.library_cleared
+
     # Create new exit clearance
     new_clearance = ExitClearance(
         student_id=student.id,
         student_name=student.name,
         class_name=student.class_name,
         fee_cleared=actual_fee_cleared,
-        library_cleared=req.library_cleared,
+        library_cleared=actual_library_cleared,
         inventory_cleared=req.inventory_cleared,
         tc_ready=req.tc_ready,
         digital_parent_approved=False,
@@ -2691,10 +2991,14 @@ async def initiate_exit_clearance(req: ExitClearanceInitiateRequest, db: AsyncSe
     try:
         await create_system_notification(
             db=db,
-            title=f"Exit Clearance & TC Initiated: {student.name}",
-            message=f"Exit clearance protocol initiated for {student.name} ({student.class_name}). Dual verification pending.",
-            type="warning",
-            target_role="admin"
+            sender_name="Principal / Admin Office",
+            sender_role="admin",
+            recipient_role="parent",
+            title=f"Transfer Certificate (TC) Initiated: {student.name}",
+            message=f"TC & Exit Clearance protocol has been initiated for {student.name} ({student.class_name}). Please provide your digital signature in the School Exit & TC Vault.",
+            notification_type="EXIT_CLEARANCE_INITIATED",
+            priority="HIGH",
+            action_url="/parent"
         )
     except Exception:
         pass
@@ -2808,7 +3112,20 @@ async def create_school_event(req: EventCreate, db: AsyncSession = Depends(get_d
             notification_type="SCHOOL_EVENT",
             priority="NORMAL",
             action_url="/parent?tab=calendar",
-            metadata_dict={"event_id": new_event.id, "title": new_event.title}
+            metadata_dict={"event_id": new_event.id, "title": new_event.title, "date": new_event.date}
+        )
+        # 3. Notify Teachers
+        await create_system_notification(
+            db=db,
+            recipient_role="teacher",
+            sender_name="School Administration",
+            sender_role="admin",
+            title=f"📅 School Event Scheduled: {new_event.title}",
+            message=f"{new_event.title} on {new_event.date} at {new_event.location}. Added to Academic Calendar.",
+            notification_type="SCHOOL_EVENT",
+            priority="NORMAL",
+            action_url="/teacher?tab=calendar",
+            metadata_dict={"event_id": new_event.id, "title": new_event.title, "date": new_event.date}
         )
     except Exception as e:
         print(f"Warning: Failed to dispatch event notifications: {e}")
@@ -4829,5 +5146,403 @@ async def admin_override_student_leave(
     await db.commit()
     await db.refresh(lr)
     return lr
+
+
+# =========================================================================
+# SCHOOL-LEVEL MODULE ENTITLEMENTS & SELF-SERVE BULK CSV ONBOARDING
+# =========================================================================
+
+@router.get("/modules")
+async def get_school_modules(db: AsyncSession = Depends(get_db)):
+    """Return school-level module entitlements for feature gating and navigation."""
+    from app.models.models import SchoolModuleConfig
+    res = await db.execute(select(SchoolModuleConfig).order_by(SchoolModuleConfig.id))
+    items = res.scalars().all()
+    return [
+        {
+            "id": m.id,
+            "module_key": m.module_key,
+            "label": m.label,
+            "category": m.category,
+            "description": m.description,
+            "enabled": bool(m.enabled),
+        }
+        for m in items
+    ]
+
+
+@router.patch("/modules/{module_key}", dependencies=[Depends(require_admin)])
+async def toggle_school_module(module_key: str, payload: dict, db: AsyncSession = Depends(get_db)):
+    """Enable or disable an institutional module (Admin/Principal only)."""
+    from app.models.models import SchoolModuleConfig
+    res = await db.execute(select(SchoolModuleConfig).where(SchoolModuleConfig.module_key == module_key))
+    mod = res.scalars().first()
+    if not mod:
+        raise HTTPException(status_code=404, detail=f"Module '{module_key}' not found.")
+    mod.enabled = bool(payload.get("enabled", True))
+    await db.commit()
+    await db.refresh(mod)
+    return {
+        "id": mod.id,
+        "module_key": mod.module_key,
+        "label": mod.label,
+        "category": mod.category,
+        "description": mod.description,
+        "enabled": bool(mod.enabled),
+    }
+
+
+@router.post("/onboarding/students/bulk", dependencies=[Depends(require_admin)])
+async def bulk_onboard_students(payload: dict, db: AsyncSession = Depends(get_db)):
+    """Dry-run validate or bulk-insert student records from CSV rows."""
+    rows = payload.get("rows") or []
+    dry_run = bool(payload.get("dry_run", True))
+
+    existing_res = await db.execute(select(Student.admission_no))
+    existing_adm = {a.strip().upper() for (a,) in existing_res.all() if a}
+
+    valid_rows = []
+    errors = []
+    duplicate_count = 0
+    seen_in_batch = set()
+
+    for idx, row in enumerate(rows, start=1):
+        name = str(row.get("name", "")).strip()
+        class_name = str(row.get("class_name", "")).strip()
+        section = str(row.get("section", "A")).strip() or "A"
+        admission_no = str(row.get("admission_no", "")).strip().upper()
+        guardian_name = str(row.get("guardian_name", "")).strip() or "Parent/Guardian"
+        guardian_phone = str(row.get("guardian_phone", "")).strip() or "+91 90000 00000"
+        guardian_email = str(row.get("guardian_email", "")).strip().lower() or None
+
+        if not name or not class_name:
+            errors.append(f"Row {idx}: missing required 'name' or 'class_name'")
+            continue
+        if admission_no and (admission_no in existing_adm or admission_no in seen_in_batch):
+            duplicate_count += 1
+            errors.append(f"Row {idx}: duplicate admission_no '{admission_no}'")
+            continue
+        if admission_no:
+            seen_in_batch.add(admission_no)
+
+        valid_rows.append({
+            "name": name,
+            "class_name": class_name,
+            "section": section,
+            "admission_no": admission_no or None,
+            "roll_no": str(row.get("roll_no", "")).strip() or None,
+            "guardian_name": guardian_name,
+            "guardian_phone": guardian_phone,
+            "guardian_email": guardian_email,
+        })
+
+    if not dry_run and valid_rows:
+        for vr in valid_rows:
+            db.add(Student(
+                name=vr["name"],
+                class_name=vr["class_name"],
+                section=vr["section"],
+                admission_no=vr["admission_no"],
+                roll_no=vr["roll_no"],
+                guardian_name=vr["guardian_name"],
+                guardian_phone=vr["guardian_phone"],
+                guardian_email=vr["guardian_email"],
+            ))
+        await db.commit()
+
+    return {
+        "dry_run": dry_run,
+        "total_rows": len(rows),
+        "valid_count": len(valid_rows),
+        "duplicate_count": duplicate_count,
+        "error_count": len(errors),
+        "errors": errors[:20],
+        "inserted_count": 0 if dry_run else len(valid_rows),
+    }
+
+
+# =========================================================================
+# GRADING & MODERATION POLICY ENGINE (ADMIN CONFIGURED, CLASS-TIERED)
+# =========================================================================
+
+DEFAULT_GRADING_POLICIES = [
+    {"class_group": "Classes 1-5", "pass_percentage": 35.0, "grading_scheme": "LETTER_A_F", "allow_grace_marks": True, "max_grace_per_subject": 5, "max_cohort_moderation_pct": 5.0, "require_admin_approval_above_pct": 5.0},
+    {"class_group": "Classes 6-8", "pass_percentage": 40.0, "grading_scheme": "CBSE_A1_E", "allow_grace_marks": True, "max_grace_per_subject": 3, "max_cohort_moderation_pct": 5.0, "require_admin_approval_above_pct": 5.0},
+    {"class_group": "Class 9", "pass_percentage": 40.0, "grading_scheme": "CBSE_A1_E", "allow_grace_marks": True, "max_grace_per_subject": 3, "max_cohort_moderation_pct": 5.0, "require_admin_approval_above_pct": 5.0},
+    {"class_group": "Class 10", "pass_percentage": 33.0, "grading_scheme": "CBSE_A1_E", "allow_grace_marks": True, "max_grace_per_subject": 3, "max_cohort_moderation_pct": 5.0, "require_admin_approval_above_pct": 5.0},
+]
+
+
+class GradingPolicyUpsertRequest(BaseModel):
+    class_group: str
+    pass_percentage: float = 33.0
+    grading_scheme: str = "CBSE_A1_E"
+    grading_scale_json: Optional[str] = None
+    allow_grace_marks: bool = True
+    max_grace_per_subject: int = 3
+    max_cohort_moderation_pct: float = 5.0
+    require_admin_approval_above_pct: float = 5.0
+
+
+@router.get("/grading-policies")
+async def get_grading_policies(db: AsyncSession = Depends(get_db)):
+    """Returns class-tiered grading & moderation policies, seeding defaults on first read."""
+    res = await db.execute(select(GradingModerationPolicy).order_by(GradingModerationPolicy.id.asc()))
+    rows = res.scalars().all()
+    if not rows:
+        for d in DEFAULT_GRADING_POLICIES:
+            db.add(GradingModerationPolicy(**d, updated_by="System Default"))
+        await db.commit()
+        res = await db.execute(select(GradingModerationPolicy).order_by(GradingModerationPolicy.id.asc()))
+        rows = res.scalars().all()
+    return [
+        {
+            "id": r.id,
+            "class_group": r.class_group,
+            "pass_percentage": r.pass_percentage,
+            "grading_scheme": r.grading_scheme,
+            "grading_scale_json": r.grading_scale_json,
+            "allow_grace_marks": r.allow_grace_marks,
+            "max_grace_per_subject": r.max_grace_per_subject,
+            "max_cohort_moderation_pct": r.max_cohort_moderation_pct,
+            "require_admin_approval_above_pct": r.require_admin_approval_above_pct,
+            "updated_by": r.updated_by,
+            "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+        }
+        for r in rows
+    ]
+
+
+@router.put("/grading-policies", dependencies=[Depends(require_admin)])
+async def upsert_grading_policy(
+    req: GradingPolicyUpsertRequest,
+    db: AsyncSession = Depends(get_db)
+):
+    """Admin creates or updates passing threshold, grading scale, and moderation guardrails for a class tier."""
+    if not (0 < req.pass_percentage <= 100):
+        raise HTTPException(status_code=400, detail="pass_percentage must be between 1 and 100")
+    if not (0 <= req.max_grace_per_subject <= 20):
+        raise HTTPException(status_code=400, detail="max_grace_per_subject must be between 0 and 20")
+    if not (0 <= req.max_cohort_moderation_pct <= 50):
+        raise HTTPException(status_code=400, detail="max_cohort_moderation_pct must be between 0 and 50")
+
+    res = await db.execute(
+        select(GradingModerationPolicy).where(GradingModerationPolicy.class_group == req.class_group)
+    )
+    policy = res.scalars().first()
+    if not policy:
+        policy = GradingModerationPolicy(class_group=req.class_group)
+        db.add(policy)
+
+    policy.pass_percentage = req.pass_percentage
+    policy.grading_scheme = req.grading_scheme
+    policy.grading_scale_json = req.grading_scale_json
+    policy.allow_grace_marks = req.allow_grace_marks
+    policy.max_grace_per_subject = req.max_grace_per_subject
+    policy.max_cohort_moderation_pct = req.max_cohort_moderation_pct
+    policy.require_admin_approval_above_pct = req.require_admin_approval_above_pct
+    policy.updated_by = "Principal / Admin"
+    policy.updated_at = datetime.datetime.utcnow()
+
+    db.add(SecurityAuditLog(
+        actor_name="Principal / Admin",
+        actor_role="admin",
+        action_type="GRADING_POLICY_UPDATED",
+        target_entity=req.class_group,
+        status="VERIFIED",
+        details=f"Pass: {req.pass_percentage}%, Scheme: {req.grading_scheme}, Max Grace: {req.max_grace_per_subject}, Moderation Cap: {req.max_cohort_moderation_pct}%.",
+    ))
+    await db.commit()
+    await db.refresh(policy)
+    return {
+        "success": True,
+        "message": f"Grading & Moderation Policy saved for {policy.class_group}.",
+        "policy": {
+            "id": policy.id,
+            "class_group": policy.class_group,
+            "pass_percentage": policy.pass_percentage,
+            "grading_scheme": policy.grading_scheme,
+            "allow_grace_marks": policy.allow_grace_marks,
+            "max_grace_per_subject": policy.max_grace_per_subject,
+            "max_cohort_moderation_pct": policy.max_cohort_moderation_pct,
+            "require_admin_approval_above_pct": policy.require_admin_approval_above_pct,
+        },
+    }
+
+
+@router.post("/onboarding/routes/bulk", dependencies=[Depends(require_admin)])
+async def bulk_onboard_routes(payload: dict, db: AsyncSession = Depends(get_db)):
+    """Dry-run validate or bulk-insert bus routes from CSV rows."""
+    from app.models.models import BusRoute
+    rows = payload.get("rows") or []
+    dry_run = bool(payload.get("dry_run", True))
+
+    existing_res = await db.execute(select(BusRoute.vehicle_no))
+    existing_vehicles = {v.strip().upper() for (v,) in existing_res.all() if v}
+
+    valid_rows = []
+    errors = []
+    duplicate_count = 0
+    seen_vehicles = set()
+
+    for idx, row in enumerate(rows, start=1):
+        route_number = str(row.get("route_number", "")).strip()
+        route_name = str(row.get("route_name", "Campus Shuttle")).strip()
+        vehicle_no = str(row.get("vehicle_no", "")).strip().upper()
+        driver_name = str(row.get("driver_name", "")).strip()
+        driver_phone = str(row.get("driver_phone", "")).strip() or "+91 90000 00000"
+
+        if not route_number or not vehicle_no or not driver_name:
+            errors.append(f"Row {idx}: missing required 'route_number', 'vehicle_no', or 'driver_name'")
+            continue
+        if vehicle_no in existing_vehicles or vehicle_no in seen_vehicles:
+            duplicate_count += 1
+            errors.append(f"Row {idx}: duplicate vehicle_no '{vehicle_no}'")
+            continue
+        seen_vehicles.add(vehicle_no)
+
+        valid_rows.append({
+            "route_number": route_number,
+            "route_name": route_name,
+            "vehicle_no": vehicle_no,
+            "driver_name": driver_name,
+            "driver_phone": driver_phone,
+            "capacity": int(row.get("capacity") or 48),
+            "rto_fitness_days": int(row.get("rto_fitness_days") or 120),
+        })
+
+    if not dry_run and valid_rows:
+        for vr in valid_rows:
+            db.add(BusRoute(
+                route_number=vr["route_number"],
+                route_name=vr["route_name"],
+                vehicle_no=vr["vehicle_no"],
+                driver_name=vr["driver_name"],
+                driver_phone=vr["driver_phone"],
+                stops_json="[]",
+                capacity=vr["capacity"],
+                rto_fitness_days=vr["rto_fitness_days"],
+                vehicle_status="On Route",
+            ))
+        await db.commit()
+
+    return {
+        "dry_run": dry_run,
+        "total_rows": len(rows),
+        "valid_count": len(valid_rows),
+        "duplicate_count": duplicate_count,
+        "error_count": len(errors),
+        "errors": errors[:20],
+        "inserted_count": 0 if dry_run else len(valid_rows),
+    }
+
+
+# =========================================================================
+# GRADING & MODERATION POLICY ENGINE (ADMIN CONFIGURED, CLASS-TIERED)
+# =========================================================================
+
+DEFAULT_GRADING_POLICIES = [
+    {"class_group": "Classes 1-5", "pass_percentage": 35.0, "grading_scheme": "LETTER_A_F", "allow_grace_marks": True, "max_grace_per_subject": 5, "max_cohort_moderation_pct": 5.0, "require_admin_approval_above_pct": 5.0},
+    {"class_group": "Classes 6-8", "pass_percentage": 40.0, "grading_scheme": "CBSE_A1_E", "allow_grace_marks": True, "max_grace_per_subject": 3, "max_cohort_moderation_pct": 5.0, "require_admin_approval_above_pct": 5.0},
+    {"class_group": "Class 9", "pass_percentage": 40.0, "grading_scheme": "CBSE_A1_E", "allow_grace_marks": True, "max_grace_per_subject": 3, "max_cohort_moderation_pct": 5.0, "require_admin_approval_above_pct": 5.0},
+    {"class_group": "Class 10", "pass_percentage": 33.0, "grading_scheme": "CBSE_A1_E", "allow_grace_marks": True, "max_grace_per_subject": 3, "max_cohort_moderation_pct": 5.0, "require_admin_approval_above_pct": 5.0},
+]
+
+
+class GradingPolicyUpsertRequest(BaseModel):
+    class_group: str
+    pass_percentage: float = 33.0
+    grading_scheme: str = "CBSE_A1_E"
+    grading_scale_json: Optional[str] = None
+    allow_grace_marks: bool = True
+    max_grace_per_subject: int = 3
+    max_cohort_moderation_pct: float = 5.0
+    require_admin_approval_above_pct: float = 5.0
+
+
+@router.get("/grading-policies")
+async def get_grading_policies(db: AsyncSession = Depends(get_db)):
+    """Returns class-tiered grading & moderation policies, seeding defaults on first read."""
+    res = await db.execute(select(GradingModerationPolicy).order_by(GradingModerationPolicy.id.asc()))
+    rows = res.scalars().all()
+    if not rows:
+        for d in DEFAULT_GRADING_POLICIES:
+            db.add(GradingModerationPolicy(**d, updated_by="System Default"))
+        await db.commit()
+        res = await db.execute(select(GradingModerationPolicy).order_by(GradingModerationPolicy.id.asc()))
+        rows = res.scalars().all()
+    return [
+        {
+            "id": r.id,
+            "class_group": r.class_group,
+            "pass_percentage": r.pass_percentage,
+            "grading_scheme": r.grading_scheme,
+            "grading_scale_json": r.grading_scale_json,
+            "allow_grace_marks": r.allow_grace_marks,
+            "max_grace_per_subject": r.max_grace_per_subject,
+            "max_cohort_moderation_pct": r.max_cohort_moderation_pct,
+            "require_admin_approval_above_pct": r.require_admin_approval_above_pct,
+            "updated_by": r.updated_by,
+            "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+        }
+        for r in rows
+    ]
+
+
+@router.put("/grading-policies", dependencies=[Depends(require_admin)])
+async def upsert_grading_policy(
+    req: GradingPolicyUpsertRequest,
+    db: AsyncSession = Depends(get_db)
+):
+    """Admin creates or updates passing threshold, grading scale, and moderation guardrails for a class tier."""
+    if not (0 < req.pass_percentage <= 100):
+        raise HTTPException(status_code=400, detail="pass_percentage must be between 1 and 100")
+    if not (0 <= req.max_grace_per_subject <= 20):
+        raise HTTPException(status_code=400, detail="max_grace_per_subject must be between 0 and 20")
+    if not (0 <= req.max_cohort_moderation_pct <= 50):
+        raise HTTPException(status_code=400, detail="max_cohort_moderation_pct must be between 0 and 50")
+
+    res = await db.execute(
+        select(GradingModerationPolicy).where(GradingModerationPolicy.class_group == req.class_group)
+    )
+    policy = res.scalars().first()
+    if not policy:
+        policy = GradingModerationPolicy(class_group=req.class_group)
+        db.add(policy)
+
+    policy.pass_percentage = req.pass_percentage
+    policy.grading_scheme = req.grading_scheme
+    policy.grading_scale_json = req.grading_scale_json
+    policy.allow_grace_marks = req.allow_grace_marks
+    policy.max_grace_per_subject = req.max_grace_per_subject
+    policy.max_cohort_moderation_pct = req.max_cohort_moderation_pct
+    policy.require_admin_approval_above_pct = req.require_admin_approval_above_pct
+    policy.updated_by = "Principal / Admin"
+    policy.updated_at = datetime.datetime.utcnow()
+
+    db.add(SecurityAuditLog(
+        actor_name="Principal / Admin",
+        actor_role="admin",
+        action_type="GRADING_POLICY_UPDATED",
+        target_entity=req.class_group,
+        status="VERIFIED",
+        details=f"Pass: {req.pass_percentage}%, Scheme: {req.grading_scheme}, Max Grace: {req.max_grace_per_subject}, Moderation Cap: {req.max_cohort_moderation_pct}%.",
+    ))
+    await db.commit()
+    await db.refresh(policy)
+    return {
+        "success": True,
+        "message": f"Grading & Moderation Policy saved for {policy.class_group}.",
+        "policy": {
+            "id": policy.id,
+            "class_group": policy.class_group,
+            "pass_percentage": policy.pass_percentage,
+            "grading_scheme": policy.grading_scheme,
+            "allow_grace_marks": policy.allow_grace_marks,
+            "max_grace_per_subject": policy.max_grace_per_subject,
+            "max_cohort_moderation_pct": policy.max_cohort_moderation_pct,
+            "require_admin_approval_above_pct": policy.require_admin_approval_above_pct,
+        },
+    }
 
 

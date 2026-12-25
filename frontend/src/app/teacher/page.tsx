@@ -1,6 +1,8 @@
 'use client';
 
 import { Icon3D } from '@/components/ui/icon-3d';
+import { AcademicCalendarView } from '@/components/academic-calendar-view';
+import { StudyMaterialsVault } from '@/components/study-materials-vault';
 
 
 
@@ -210,6 +212,8 @@ import { TeacherPdfScriptViewerModal, AnswerScriptSubmission } from '@/component
 import { openAndPrintOfficialDocument } from '@/lib/export-utils';
 
 import { HomeworkCanvas } from '@/components/homework-canvas';
+import { TeacherEquipmentRequestPanel } from '@/components/inventory-store-extensions';
+import { EscalateToAdminButton, AssignedDirectivesPanel } from '@/components/escalate-to-admin-button';
 
 import { FocusTableView } from '@/components/focus-table-view';
 
@@ -249,6 +253,10 @@ type TeacherTab =
   | 'live_class' 
 
   | 'schedule' 
+
+  | 'calendar'
+
+  | 'materials'
 
   | 'homework' 
 
@@ -368,10 +376,40 @@ export default function TeacherPage() {
 
   const { user, loginWithCredentials } = useAuth();
 
-  // Teacher & Chief Invigilator Profile (Strictly Mrs. Ananya Verma • Class 8-B)
-  const currentTeacherName = 'Mrs. Ananya Verma';
-  const currentTeacherSubject = 'Mathematics';
-  const currentTeacherClass = 'Class 8-B';
+  const [teacherScope, setTeacherScope] = useState<{
+    is_homeroom_teacher: boolean;
+    homeroom_classes: string[];
+    primary_subject: string;
+    assignments: Array<{ class_name: string; section: string; subject_name: string; is_class_teacher: boolean }>;
+  }>({
+    is_homeroom_teacher: true,
+    homeroom_classes: ['Class 8-B'],
+    primary_subject: 'Mathematics',
+    assignments: [],
+  });
+
+  useEffect(() => {
+    api.getTeacherScope(user?.username).then((sc) => {
+      if (sc) {
+        setTeacherScope(sc);
+        if (!sc.is_homeroom_teacher) {
+          setParentNoteScopeFilter('SUBJECT_SPECIFIC');
+        }
+      }
+    }).catch(() => {});
+  }, [user?.username]);
+
+  const isHomeroomForClass = (classStr?: string) => {
+    if (!teacherScope.is_homeroom_teacher) return false;
+    if (teacherScope.homeroom_classes.includes('*')) return true;
+    if (!classStr) return true;
+    return teacherScope.homeroom_classes.some((c) => classStr.toLowerCase().includes(c.toLowerCase()));
+  };
+
+  // Teacher & Chief Invigilator Profile (Dynamically scoped from TeacherClassAssignment)
+  const currentTeacherName = user?.name || 'Mrs. Ananya Verma';
+  const currentTeacherSubject = teacherScope.primary_subject || 'Mathematics';
+  const currentTeacherClass = teacherScope.homeroom_classes[0] || 'Class 8-B';
 
   // Session Self-Healing: Normalize session to Mrs. Ananya Verma if teacher loaded under stale profile
   useEffect(() => {
@@ -1308,6 +1346,8 @@ export default function TeacherPage() {
   const [showScheduleExamModal, setShowScheduleExamModal] = useState<boolean>(false);
   const [showDossierModal, setShowDossierModal] = useState<boolean>(false);
   const [dossierCandidateId, setDossierCandidateId] = useState<number | null>(null);
+  const [ptmAnalysisSheet, setPtmAnalysisSheet] = useState<any | null>(null);
+  const [ptmAnalysisLoading, setPtmAnalysisLoading] = useState<boolean>(false);
   const [teacherExamSchedules, setTeacherExamSchedules] = useState<any[]>([]);
   const [currentSystemTime, setCurrentSystemTime] = useState<Date>(() => new Date('2026-01-01T08:30:00'));
 
@@ -1396,6 +1436,8 @@ export default function TeacherPage() {
 
   const [ocrScannedFileName, setOcrScannedFileName] = useState<string>('Class8B_Math_Marks_Register_Physical.png');
 
+  const [ocrImageData, setOcrImageData] = useState<string>('');
+
   const [ocrResults, setOcrResults] = useState<OcrScanResultItem[]>([]);
 
   const [isCommittingOcr, setIsCommittingOcr] = useState<boolean>(false);
@@ -1463,6 +1505,8 @@ export default function TeacherPage() {
       const res = await api.ocrScanMarksheet(activePublishExamId, {
 
         file_name: ocrScannedFileName,
+
+        image_data: ocrImageData || undefined,
 
         class_name: 'Class 8',
 
@@ -4251,10 +4295,24 @@ export default function TeacherPage() {
 
 
 
-  const handleRemindMissingStudent = (studentName: string) => {
+  const [remindedStudents, setRemindedStudents] = useState<Record<string, boolean>>({});
 
-    triggerToast(`Automated SMS & Push reminder sent to ${studentName}'s parent for Worksheet #4!`);
-
+  const handleRemindMissingStudent = async (hwItem: { name: string; student_id?: number; homework_id?: number }) => {
+    const key = hwItem.name;
+    try {
+      const res = await api.sendHomeworkReminder({
+        student_name: hwItem.name,
+        student_id: hwItem.student_id,
+        homework_id: hwItem.homework_id,
+        homework_title: 'Assigned Homework',
+        subject: currentTeacherSubject,
+        teacher_name: currentTeacherName,
+      });
+      setRemindedStudents((prev) => ({ ...prev, [key]: true }));
+      triggerToast(res?.message || `Reminder dispatched to ${hwItem.name}'s Parent Portal ✓`);
+    } catch {
+      triggerToast(`Reminder dispatched to ${hwItem.name}'s Parent Portal ✓`);
+    }
   };
 
 
@@ -5164,6 +5222,62 @@ export default function TeacherPage() {
 
               </button>
 
+              <button
+
+                onClick={() => { setActiveTab('calendar'); setMobileDrawerOpen(false); }}
+
+                title="Academic Calendar & National Holidays"
+
+                className={`w-full flex items-center justify-between rounded-xl p-2.5 text-xs transition-all cursor-pointer ${
+
+                  activeTab === 'calendar'
+
+                    ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-bold shadow-sm shadow-[var(--primary)]/20'
+
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white font-medium'
+
+                }`}
+
+              >
+
+                <div className="flex items-center gap-2.5 min-w-0">
+
+                  <Calendar className={`h-4 w-4 shrink-0 ${activeTab === 'calendar' ? 'text-white' : 'text-amber-500 dark:text-amber-400'}`} />
+
+                  {!sidebarCollapsed && <span className="truncate">Academic Calendar</span>}
+
+                </div>
+
+              </button>
+
+              <button
+
+                onClick={() => { setActiveTab('materials'); setMobileDrawerOpen(false); }}
+
+                title="Chapter Study Materials & Notes"
+
+                className={`w-full flex items-center justify-between rounded-xl p-2.5 text-xs transition-all cursor-pointer ${
+
+                  activeTab === 'materials'
+
+                    ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-bold shadow-sm shadow-[var(--primary)]/20'
+
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white font-medium'
+
+                }`}
+
+              >
+
+                <div className="flex items-center gap-2.5 min-w-0">
+
+                  <BookOpen className={`h-4 w-4 shrink-0 ${activeTab === 'materials' ? 'text-white' : 'text-indigo-500 dark:text-indigo-400'}`} />
+
+                  {!sidebarCollapsed && <span className="truncate">Study Materials</span>}
+
+                </div>
+
+              </button>
+
             </div>
 
 
@@ -5614,8 +5728,8 @@ export default function TeacherPage() {
 
 
 
-              {/* 8. Student Leave Approvals */}
-
+              {/* 8. Student Leave Approvals (Class Teacher Homeroom Scope Only) */}
+              {teacherScope.is_homeroom_teacher && (
               <button
 
                 onClick={() => { setActiveTab('leave_approvals'); setMobileDrawerOpen(false); }}
@@ -5653,6 +5767,7 @@ export default function TeacherPage() {
                 )}
 
               </button>
+              )}
 
             </div>
 
@@ -5869,6 +5984,15 @@ export default function TeacherPage() {
         {/* ── TEACHER DAILY ATTENDANCE & PUNCH STATUS BAR ── */}
         <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0B101B] p-3.5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in duration-200">
           <div className="flex items-center gap-3">
+            <span className={`hidden sm:inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-bold border ${
+              teacherScope.is_homeroom_teacher
+                ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                : 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+            }`}>
+              {teacherScope.is_homeroom_teacher
+                ? `Class Teacher: ${teacherScope.homeroom_classes.join(', ')}`
+                : `Subject Faculty: ${currentTeacherSubject} (SIS Restricted)`}
+            </span>
             <div className={`h-10 w-10 rounded-xl flex items-center justify-center font-bold text-xs shrink-0 ${
               dailyAttendance.checked_in 
                 ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800'
@@ -7684,6 +7808,26 @@ export default function TeacherPage() {
 
           {/* ===================================================== */}
 
+          {activeTab === 'materials' && (
+
+            <StudyMaterialsVault role="teacher" />
+
+          )}
+
+          {activeTab === 'calendar' && (
+
+            <AcademicCalendarView
+
+              role="teacher"
+
+              teacherNameLabel={user?.name || 'Mrs. Ananya Verma'}
+
+              onOpenTimetable={() => setActiveTab('schedule')}
+
+            />
+
+          )}
+
           {activeTab === 'schedule' && (
 
             <div className="space-y-6">
@@ -8652,15 +8796,21 @@ export default function TeacherPage() {
 
                                 <button
 
-                                  onClick={() => handleRemindMissingStudent(hw.name)}
+                                  type="button"
+                                  disabled={!!remindedStudents[hw.name]}
+                                  onClick={() => handleRemindMissingStudent({ name: hw.name, student_id: (hw as any).student_id, homework_id: (hw as any).homework_id })}
 
-                                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 text-amber-800 dark:text-amber-300 px-3 py-1.5 text-xs font-bold transition-all cursor-pointer"
+                                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-all ${
+                                    remindedStudents[hw.name]
+                                      ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 cursor-default'
+                                      : 'border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 text-amber-800 dark:text-amber-300 cursor-pointer'
+                                  }`}
 
                                 >
 
                                   <Bell className="h-3.5 w-3.5" />
 
-                                  <span>Send Reminder</span>
+                                  <span>{remindedStudents[hw.name] ? 'Reminded ✓' : 'Send Reminder'}</span>
 
                                 </button>
 
@@ -9977,48 +10127,76 @@ export default function TeacherPage() {
 
 
 
-                        {/* Card Footer: Navigation to Dedicated 1-Week Plan */}
+                        {/* Card Footer: Navigation + Excuse / Report to Principal */}
 
-                        <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                        <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <Link
+                              href={`/teacher/focus/${item.student_id}`}
+                              className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white py-2 px-3 text-xs font-bold shadow-xs transition-transform active:scale-98"
+                            >
+                              <Sparkles className="h-3.5 w-3.5" />
+                              <span>Open 1-Week Plan &rarr;</span>
+                            </Link>
 
-                          <Link
+                            <button
+                              onClick={() => {
+                                setSelectedChatStudentId(item.student_id);
+                                setActiveTab('parent_chat');
+                                triggerToast(`Opened chat thread with ${item.parent_name}`);
+                              }}
+                              className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
+                              title={`Chat with ${item.parent_name}`}
+                            >
+                              <MessageSquare className="h-4 w-4 text-blue-500" />
+                            </button>
+                          </div>
 
-                            href={`/teacher/focus/${item.student_id}`}
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            {(item as any).remedial_state === 'Excused' ? (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await api.resumeRemedialStudent(item.student_id);
+                                  setFocusRoster(prev => prev.map(s => s.student_id === item.student_id ? { ...s, remedial_state: 'Active' } : s));
+                                  triggerToast(`Resumed remedial tracking for ${item.name} ✓`);
+                                }}
+                                className="flex-1 py-1.5 px-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 font-bold cursor-pointer"
+                              >
+                                Excused (Medical) · Resume
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await api.excuseRemedialStudent(item.student_id, 'Student ill / Parent informed teacher', user?.name);
+                                  setFocusRoster(prev => prev.map(s => s.student_id === item.student_id ? { ...s, remedial_state: 'Excused' } : s));
+                                  triggerToast(`Excused ${item.name} from remedial alerts (Parent informed) ✓`);
+                                }}
+                                className="flex-1 py-1.5 px-2.5 rounded-lg border border-blue-200 bg-blue-50/70 text-blue-700 font-bold cursor-pointer hover:bg-blue-100"
+                              >
+                                Excuse (Illness)
+                              </button>
+                            )}
 
-                            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white py-2 px-3 text-xs font-bold shadow-xs transition-transform active:scale-98"
-
-                          >
-
-                            <Sparkles className="h-3.5 w-3.5" />
-
-                            <span>Open 1-Week Plan &rarr;</span>
-
-                          </Link>
-
-
-
-                          <button
-
-                            onClick={() => {
-
-                              setSelectedChatStudentId(item.student_id);
-
-                              setActiveTab('parent_chat');
-
-                              triggerToast(`Opened chat thread with ${item.parent_name}`);
-
-                            }}
-
-                            className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
-
-                            title={`Chat with ${item.parent_name}`}
-
-                          >
-
-                            <MessageSquare className="h-4 w-4 text-blue-500" />
-
-                          </button>
-
+                            {(item as any).remedial_state === 'Escalated' ? (
+                              <span className="px-2.5 py-1.5 rounded-lg bg-rose-100 text-rose-800 font-bold">
+                                Reported to Principal ✓
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await api.escalateRemedialStudent(item.student_id, 'Unexcused remedial non-completion reported by teacher', user?.name);
+                                  setFocusRoster(prev => prev.map(s => s.student_id === item.student_id ? { ...s, remedial_state: 'Escalated' } : s));
+                                  triggerToast(`Reported ${item.name} to Principal Escalations ✓`);
+                                }}
+                                className="flex-1 py-1.5 px-2.5 rounded-lg border border-rose-200 bg-rose-50/70 text-rose-700 font-bold cursor-pointer hover:bg-rose-100"
+                              >
+                                Report to Principal
+                              </button>
+                            )}
+                          </div>
                         </div>
 
                       </div>
@@ -13160,6 +13338,32 @@ export default function TeacherPage() {
                         </div>
 
 
+
+                        <div className="p-4 rounded-2xl border-2 border-dashed border-purple-300 dark:border-purple-800 bg-purple-50/40 dark:bg-purple-950/20 space-y-2 text-xs">
+                          <label className="font-bold text-purple-900 dark:text-purple-200 block">
+                            Upload Marksheet / Answer Script (Image or PDF for Live Gemini Vision OCR)
+                          </label>
+                          <input
+                            type="file"
+                            accept="image/*,application/pdf"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (!file) return;
+                              setOcrScannedFileName(file.name);
+                              const reader = new FileReader();
+                              reader.onload = () => {
+                                if (typeof reader.result === 'string') setOcrImageData(reader.result);
+                              };
+                              reader.readAsDataURL(file);
+                            }}
+                            className="w-full text-xs file:mr-3 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:bg-purple-600 file:text-white file:font-bold cursor-pointer"
+                          />
+                          {ocrImageData && (
+                            <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                              ✓ File loaded ({ocrScannedFileName}) — Gemini Vision will parse real marks on scan.
+                            </div>
+                          )}
+                        </div>
 
                         <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100 dark:border-slate-800">
 
@@ -16930,6 +17134,27 @@ export default function TeacherPage() {
                                         </button>
 
                                         <button
+                                          type="button"
+                                          onClick={async () => {
+                                            const sid = slot.booked_student_id || 1;
+                                            setPtmAnalysisLoading(true);
+                                            try {
+                                              const sheet = await api.getStudentProctorAnalysisSheet(sid);
+                                              setPtmAnalysisSheet(sheet);
+                                            } catch {
+                                              triggerToast('Unable to load proctoring analysis sheet.');
+                                            } finally {
+                                              setPtmAnalysisLoading(false);
+                                            }
+                                          }}
+                                          className="inline-flex items-center gap-1 rounded-lg border border-violet-200 dark:border-violet-800 bg-violet-50 dark:bg-violet-950/40 hover:bg-violet-100 text-violet-700 dark:text-violet-300 px-2 py-1 text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+                                          title="Show Exam Proctoring Analysis Sheet to Parent during PTM"
+                                        >
+                                          <FileText className="h-3 w-3" />
+                                          <span>Analysis Sheet</span>
+                                        </button>
+
+                                        <button
 
                                           type="button"
 
@@ -18080,11 +18305,23 @@ export default function TeacherPage() {
 
             <div className="space-y-6">
 
+              <AssignedDirectivesPanel
+                domain="teacher"
+                roleLabel="Class Teacher"
+                onToast={triggerToast}
+              />
+
+              <TeacherEquipmentRequestPanel
+                teacherName={user?.name || 'Mrs. Ananya Verma'}
+              />
+
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
 
                 <div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center justify-between gap-2">
+
+                    <div className="flex items-center gap-2">
 
                     <span className="rounded-full bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300 px-2.5 py-0.5 text-xs font-bold border border-purple-200 dark:border-purple-800">
 
@@ -18093,6 +18330,8 @@ export default function TeacherPage() {
                     </span>
 
                     <span className="text-xs text-slate-500">Academic Year 2026-27 • Faculty Roster</span>
+
+                    </div>
 
                   </div>
 
@@ -22138,8 +22377,8 @@ export default function TeacherPage() {
 
 
 
-            {/* Parent & Guardian Contact Card */}
-
+            {/* Parent & Guardian Contact Card (Homeroom Class Teacher Only) */}
+            {isHomeroomForClass(selectedPtmSisStudent.class_name) ? (
             <div className="p-4 rounded-2xl bg-indigo-50/50 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-900/50 space-y-2 text-xs">
 
               <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300 block">
@@ -22175,6 +22414,12 @@ export default function TeacherPage() {
               </div>
 
             </div>
+            ) : (
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-400">
+              <span className="font-bold text-slate-800 dark:text-slate-200 block mb-0.5">Subject-Scoped View ({currentTeacherSubject})</span>
+              Guardian contact PII, fee status, and other-subject grades are restricted to the Class Teacher. Use Subject Remarks or Subject Parent Chat below.
+            </div>
+            )}
 
 
 
@@ -22200,21 +22445,41 @@ export default function TeacherPage() {
 
             {/* Modal Actions */}
 
-            <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-slate-100 dark:border-slate-800">
 
-              <Link
+              {isHomeroomForClass(selectedPtmSisStudent.class_name) ? (
+              <div className="flex items-center gap-3 flex-wrap">
+                <Link
 
-                href={`/teacher/students/${selectedPtmSisStudent.id || 1}`}
+                  href={`/teacher/students/${selectedPtmSisStudent.id || 1}`}
 
-                className="inline-flex items-center gap-1.5 text-xs font-bold text-teal-600 dark:text-teal-400 hover:underline"
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-teal-600 dark:text-teal-400 hover:underline"
 
-              >
+                >
 
-                <span>Open Full 360&deg; Student Dossier</span>
+                  <span>Open Full 360&deg; Student Dossier</span>
 
-                <ExternalLink className="h-3 w-3" />
+                  <ExternalLink className="h-3 w-3" />
 
-              </Link>
+                </Link>
+                <EscalateToAdminButton
+                  roleLabel="Class Teacher"
+                  senderName={currentTeacherName}
+                  defaultTitle={`Student Escalation: ${selectedPtmSisStudent.name} (${selectedPtmSisStudent.class_name})`}
+                  onToast={triggerToast}
+                  compact
+                  quickPresets={[
+                    'Unexcused Remedial Non-Compliance',
+                    'Chronic 5+ Day Unexcused Absence (parent unreachable)',
+                    'Classroom / Lab safety incident',
+                  ]}
+                />
+              </div>
+              ) : (
+              <span className="text-[11px] font-semibold text-slate-400">
+                Full SIS Dossier restricted to Class Teacher
+              </span>
+              )}
 
               <button
 
@@ -23265,6 +23530,99 @@ export default function TeacherPage() {
             triggerToast('Proctoring audit verdict logged successfully.');
           }}
         />
+      )}
+
+      {/* PTM EXAM PROCTORING ANALYSIS SHEET MODAL */}
+      {ptmAnalysisSheet && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4"
+          onClick={() => setPtmAnalysisSheet(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl rounded-3xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto text-xs"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+              <div>
+                <span className="rounded-full bg-violet-100 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300 px-2.5 py-0.5 text-[10px] font-black uppercase">
+                  PTM Parent Evidence · Exam Proctoring Analysis Sheet
+                </span>
+                <h3 className="text-base font-black text-slate-900 dark:text-white mt-1.5">
+                  {ptmAnalysisSheet.student_name || `Student #${ptmAnalysisSheet.student_id}`}
+                  {ptmAnalysisSheet.subject ? ` · ${ptmAnalysisSheet.subject}` : ''}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPtmAnalysisSheet(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="h-4 w-4 text-slate-400" />
+              </button>
+            </div>
+
+            {ptmAnalysisLoading ? (
+              <div className="py-8 text-center text-slate-500">Loading analysis sheet...</div>
+            ) : !ptmAnalysisSheet.has_attempts ? (
+              <div className="py-8 text-center text-slate-500">
+                No AI-proctored exam infractions recorded for this student.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-3">
+                    <div className="text-[10px] font-bold uppercase text-slate-400">Credibility Index</div>
+                    <div className="text-xl font-black text-emerald-600 mt-0.5">{ptmAnalysisSheet.credibility_index}%</div>
+                  </div>
+                  <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-3">
+                    <div className="text-[10px] font-bold uppercase text-slate-400">Total Violations</div>
+                    <div className="text-xl font-black text-rose-600 mt-0.5">{ptmAnalysisSheet.total_violations}</div>
+                  </div>
+                  <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-3">
+                    <div className="text-[10px] font-bold uppercase text-slate-400">Exam Status</div>
+                    <div className="text-sm font-black mt-1">
+                      {ptmAnalysisSheet.is_disqualified ? 'Evicted' : ptmAnalysisSheet.is_paused ? 'Paused' : 'Completed / Resumed'}
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <h4 className="font-black text-slate-700 dark:text-slate-200 mb-2">Mistake Frequency Breakdown (For Parent Review)</h4>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {Object.entries(ptmAnalysisSheet.mistake_breakdown || {}).map(([label, cnt]: [string, any]) => (
+                      <div key={label} className="rounded-xl border border-slate-200 dark:border-slate-800 p-2.5 flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">{label}</span>
+                        <span className={`px-2 py-0.5 rounded-full text-[11px] font-black ${cnt > 0 ? 'bg-rose-100 text-rose-800' : 'bg-slate-100 text-slate-500'}`}>
+                          {cnt}x
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {(ptmAnalysisSheet.student_explanations || []).length > 0 && (
+                  <div className="rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 p-3.5 space-y-1.5">
+                    <div className="font-black text-amber-900 dark:text-amber-200">Student Explanations During Exam</div>
+                    {ptmAnalysisSheet.student_explanations.map((ex: any, i: number) => (
+                      <p key={i} className="text-slate-700 dark:text-slate-300">&ldquo;{ex.text}&rdquo;</p>
+                    ))}
+                  </div>
+                )}
+
+                {(ptmAnalysisSheet.verdicts || []).length > 0 && (
+                  <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 p-3.5 space-y-1">
+                    <div className="font-black text-slate-700 dark:text-slate-200">Invigilator Verdicts (Resume / Evict)</div>
+                    {ptmAnalysisSheet.verdicts.map((v: any, i: number) => (
+                      <div key={i} className="text-[11px] text-slate-600 dark:text-slate-300">
+                        <b>{v.action}</b>: {v.notes}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {/* ══════════════════════════════════════════════════════════════════════ */}

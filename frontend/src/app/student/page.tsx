@@ -1,5 +1,7 @@
 'use client';
 import { Icon3D } from '@/components/ui/icon-3d';
+import { AcademicCalendarView } from '@/components/academic-calendar-view';
+import { StudyMaterialsVault } from '@/components/study-materials-vault';
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import Link from 'next/link';
@@ -102,6 +104,7 @@ type NavSection =
   | 'exams' 
   | 'portfolio' 
   | 'calendar' 
+  | 'materials'
   | 'profile' 
   | 'vault';
 
@@ -463,6 +466,9 @@ function StandardStudentDashboard() {
           }
         } else if (data.type === 'EXAM_SCHEDULED') {
           triggerToast(`🎫 Official Admit Card Released: ${data.subject || 'Mathematics'} Examination scheduled for ${data.className || 'Class 8-B'}. Hall Ticket #14 is active.`);
+          api.getExamSchedules(user?.class_name, user?.section).then(res => {
+            if (Array.isArray(res)) setStudentExamSchedules(res);
+          }).catch(() => {});
         } else if (data.type === 'EXAM_ENDED_BY_TEACHER' || data.type === 'EXAM_CONCLUDED') {
           handleDismissExamAlert();
         } else if (data.type === 'STUDENT_SUBMITTED') {
@@ -491,6 +497,9 @@ function StandardStudentDashboard() {
             }
           } else if (data && data.type === 'EXAM_SCHEDULED') {
             triggerToast(`🎫 Official Admit Card Released: ${data.subject || 'Mathematics'} Examination scheduled! Hall Ticket #14 active.`);
+            api.getExamSchedules(user?.class_name, user?.section).then(res => {
+              if (Array.isArray(res)) setStudentExamSchedules(res);
+            }).catch(() => {});
           } else if (data && (data.type === 'EXAM_ENDED_BY_TEACHER' || data.type === 'EXAM_CONCLUDED')) {
             handleDismissExamAlert();
           } else if (data && data.type === 'STUDENT_SUBMITTED') {
@@ -1540,6 +1549,20 @@ function StandardStudentDashboard() {
                   <Sun className={`h-4 w-4 shrink-0 ${activeNav === 'calendar' ? 'text-white' : 'text-amber-500 dark:text-amber-400'}`} />
                   {!sidebarCollapsed && <span>Holidays &amp; Calendar</span>}
                 </button>
+
+                {/* Study Materials */}
+                <button
+                  onClick={() => { setActiveNav('materials'); setMobileDrawerOpen(false); }}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl transition-all ${
+                    activeNav === 'materials'
+                      ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-bold shadow-sm shadow-[var(--primary)]/20'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white font-medium'
+                  }`}
+                  title="Chapter Study Materials & Notes"
+                >
+                  <BookOpen className={`h-4 w-4 shrink-0 ${activeNav === 'materials' ? 'text-white' : 'text-indigo-500 dark:text-indigo-400'}`} />
+                  {!sidebarCollapsed && <span>Study Materials</span>}
+                </button>
               </div>
             </div>
 
@@ -1660,6 +1683,82 @@ function StandardStudentDashboard() {
               </button>
             </div>
           )}
+
+          {/* Dynamic Examination Card (Pops on Dashboard & all tabs when an exam is live or scheduled) */}
+          {(() => {
+            if (activeNav === 'exams' || examSubmissionState === 'completed') return null;
+            const liveOrNext = studentExamSchedules.find(s =>
+              (s as any).session_status === 'COMMENCED' && !(s as any).concluded_at
+            ) || studentExamSchedules.find(s =>
+              (s as any).session_status !== 'CONCLUDED' &&
+              !(s as any).concluded_at &&
+              ((s as any).session_status === 'SCHEDULED' || s.lifecycle_status === 'LIVE' || s.lifecycle_status === 'UPCOMING')
+            );
+            if (!liveOrNext) return null;
+            const isLive = (liveOrNext as any).session_status === 'COMMENCED' || liveOrNext.lifecycle_status === 'LIVE';
+            return (
+              <div className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm animate-in fade-in slide-in-from-top-2 ${
+                isLive
+                  ? 'border-purple-400 dark:border-purple-700 bg-purple-50 dark:bg-purple-950/40 text-purple-950 dark:text-purple-100'
+                  : 'border-indigo-200 dark:border-indigo-800 bg-indigo-50/80 dark:bg-indigo-950/30 text-indigo-950 dark:text-indigo-100'
+              }`}>
+                <div className="flex items-center gap-3">
+                  <div className={`h-10 w-10 rounded-xl flex items-center justify-center shrink-0 text-white ${
+                    isLive ? 'bg-purple-600 animate-pulse' : 'bg-indigo-600'
+                  }`}>
+                    <CalendarCheck2 className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full ${
+                        isLive ? 'bg-emerald-500 text-white' : 'bg-indigo-600/15 text-indigo-700 dark:text-indigo-300'
+                      }`}>
+                        {isLive ? 'Live Exam Active' : 'Exam Scheduled'}
+                      </span>
+                      <span className="text-[11px] font-mono opacity-80">{liveOrNext.exam_date} &bull; {liveOrNext.start_time} - {liveOrNext.end_time}</span>
+                    </div>
+                    <h3 className="text-xs sm:text-sm font-black mt-0.5">
+                      {liveOrNext.title} ({liveOrNext.subject})
+                    </h3>
+                    <p className="text-[11px] opacity-80">
+                      Hall: {liveOrNext.hall_name || 'Virtual Exam Hall'} &bull; Chief Invigilator: {liveOrNext.chief_invigilator_name || 'Assigned Faculty'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetMode = liveOrNext.exam_mode === 'MODE_CBT' ? 'MODE_CBT' : 'MODE_HYBRID_SCAN';
+                      handleLaunchExam(
+                        liveOrNext.subject || 'Mathematics',
+                        liveOrNext.title || 'Term 1 Proctored Assessment',
+                        liveOrNext.duration_minutes || 180,
+                        liveOrNext.question_paper_title
+                          ? `Official Assessment: ${liveOrNext.title}. Reference: ${liveOrNext.question_paper_title}.`
+                          : 'Official CBSE Assessment under active MediaPipe AI proctoring.',
+                        100,
+                        targetMode
+                      );
+                    }}
+                    className={`px-4 py-2 rounded-xl text-xs font-bold text-white cursor-pointer flex items-center gap-1.5 shadow-xs ${
+                      isLive ? 'bg-purple-600 hover:bg-purple-700' : 'bg-indigo-600 hover:bg-indigo-700'
+                    }`}
+                  >
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    <span>Join Exam</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveNav('exams')}
+                    className="px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-700 bg-white/80 dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 text-xs font-bold cursor-pointer"
+                  >
+                    Exams Tab
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* ===================================================== */}
           {/* SCREEN 2: STUDENT HOME DASHBOARD (MAIN VIEWPORT)       */}
@@ -3529,13 +3628,12 @@ function StandardStudentDashboard() {
                       </div>
                     ) : (() => {
                       const activeLiveExam = studentExamSchedules.find(s => {
-                        if ((s as any).session_status === 'CONCLUDED' || s.lifecycle_status === 'CONCLUDED') return false;
-                        if ((s as any).session_status === 'SCHEDULED') return false; // Room not yet commenced by invigilator
+                        if ((s as any).session_status === 'CONCLUDED' || (s as any).concluded_at) return false;
                         return (s as any).session_status === 'COMMENCED' || s.lifecycle_status === 'LIVE';
                       });
                       const nextUpcomingExam = studentExamSchedules.find(s => {
                         if (s === activeLiveExam) return false;
-                        if ((s as any).session_status === 'CONCLUDED' || s.lifecycle_status === 'CONCLUDED') return false;
+                        if ((s as any).session_status === 'CONCLUDED' || (s as any).concluded_at) return false;
                         return s.lifecycle_status === 'UPCOMING' || (s as any).session_status === 'SCHEDULED';
                       });
 
@@ -3617,9 +3715,25 @@ function StandardStudentDashboard() {
                               </p>
                             </div>
                             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
-                              <span className="text-xs text-slate-500 dark:text-slate-400 font-medium italic">
-                                Room unlocks 10 mins before exam
-                              </span>
+                              <button
+                                onClick={() => {
+                                  const targetMode = nextUpcomingExam.exam_mode === 'MODE_CBT' ? 'MODE_CBT' : 'MODE_HYBRID_SCAN';
+                                  handleLaunchExam(
+                                    nextUpcomingExam.subject || 'Mathematics',
+                                    nextUpcomingExam.title || 'Term 1 Proctored Assessment',
+                                    nextUpcomingExam.duration_minutes || 180,
+                                    nextUpcomingExam.question_paper_title
+                                      ? `Official Assessment: ${nextUpcomingExam.title}. Reference: ${nextUpcomingExam.question_paper_title}.`
+                                      : 'Official CBSE Assessment under active MediaPipe AI proctoring.',
+                                    100,
+                                    targetMode
+                                  );
+                                }}
+                                className="rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs px-4 py-2.5 transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                              >
+                                <Play className="h-3.5 w-3.5 fill-current" />
+                                <span>Join Exam</span>
+                              </button>
                               <button
                                 onClick={handleOpenAdmitCard}
                                 className="rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 font-bold text-xs px-4 py-2.5 transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
@@ -5719,619 +5833,17 @@ function StandardStudentDashboard() {
           {/* ===================================================== */}
           {activeNav === 'calendar' && (
             <div className="space-y-6 max-w-7xl mx-auto">
-              
-              {/* Header & Export Action */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="rounded-full bg-purple-100 dark:bg-purple-950/60 text-purple-800 dark:text-purple-300 px-2.5 py-0.5 text-xs font-bold border border-purple-200 dark:border-purple-800">
-                      Attendance &amp; Campus Life
-                    </span>
-                    <span className="text-xs text-slate-500 dark:text-slate-400">CBSE Session 2026-27</span>
-                  </div>
-                  <h1 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white mt-1">
-                    Academic Calendar, Attendance Ledger &amp; Holidays
-                  </h1>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Real-time RFID turnstile telemetry, daily period attendance, official gazetted holidays, and term milestones
-                  </p>
-                </div>
+              <AcademicCalendarView
+                role="student"
+                classNameLabel="Class 8-B"
+                onOpenTimetable={() => setActiveNav('timetable')}
+              />
+            </div>
+          )}
 
-                <div className="flex items-center gap-2">
-                  <span className="rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 px-3 py-1.5 text-xs font-bold flex items-center gap-1.5">
-                    <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                    Autumn Term Active
-                  </span>
-                  <button
-                    onClick={() => triggerToast('📄 Exporting Official October 2026 Attendance Certificate (PDF)...')}
-                    className="rounded-xl bg-[var(--primary)] hover:opacity-95 text-white px-3.5 py-1.5 text-xs font-bold shadow-sm shadow-[var(--primary)]/20 transition-all flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    <span>Download Attendance PDF</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* MONTHLY ATTENDANCE KPI STRIP */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm space-y-1">
-                  <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                    <span>Overall Attendance</span>
-                    <span className="h-2 w-2 rounded-full bg-emerald-500"></span>
-                  </div>
-                  <div className="flex items-baseline gap-2">
-                    <span className="text-2xl font-black text-slate-900 dark:text-white">95.4%</span>
-                    <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">Safe (&gt;75%)</span>
-                  </div>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">21 Present of 22 Working Days</span>
-                </div>
-
-                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm space-y-1">
-                  <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                    <span>Morning Arrival</span>
-                    <Clock className="h-3.5 w-3.5 text-blue-500" />
-                  </div>
-                  <div className="flex items-baseline gap-2">
-                    <span className="text-2xl font-black text-slate-900 dark:text-white">08:03 AM</span>
-                    <span className="text-xs font-bold text-blue-600 dark:text-blue-400">Avg Punch</span>
-                  </div>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Gate 2 RFID Turnstile • 0 Late Days</span>
-                </div>
-
-                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm space-y-1">
-                  <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                    <span>Leaves / Absences</span>
-                    <span className="h-2 w-2 rounded-full bg-red-500"></span>
-                  </div>
-                  <div className="flex items-baseline gap-2">
-                    <span className="text-2xl font-black text-slate-900 dark:text-white">1 Day</span>
-                    <span className="text-xs font-bold text-amber-600 dark:text-amber-400">Approved</span>
-                  </div>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Medical Leave on Oct 7 (Doctor Note Verified)</span>
-                </div>
-
-                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm space-y-1">
-                  <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                    <span>Holidays &amp; Breaks</span>
-                    <Calendar className="h-3.5 w-3.5 text-purple-500" />
-                  </div>
-                  <div className="flex items-baseline gap-2">
-                    <span className="text-2xl font-black text-slate-900 dark:text-white">4 Days</span>
-                    <span className="text-xs font-bold text-purple-600 dark:text-purple-400">Festivals</span>
-                  </div>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">Gandhi Jayanti &amp; Diwali Break</span>
-                </div>
-              </div>
-
-              {/* CALENDAR FILTER CONTROLS */}
-              <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 p-3 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-                <div className="flex items-center gap-1.5 text-xs font-bold">
-                  {(['all', 'attendance', 'holidays', 'events'] as const).map((filterKey) => (
-                    <button
-                      key={filterKey}
-                      onClick={() => setCalendarFilter(filterKey)}
-                      className={`capitalize px-3 py-1.5 rounded-xl transition-all ${
-                        calendarFilter === filterKey
-                          ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-bold shadow-xs'
-                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      {filterKey === 'all' ? 'All Unified View (31 Days)' :
-                       filterKey === 'attendance' ? '🟢 My Attendance (21 Present)' :
-                       filterKey === 'holidays' ? '🟡 Vacations & Holidays (4)' :
-                       '🟣 School Events & Exams (3)'}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex items-center gap-1.5 text-xs">
-                  <span className="text-slate-400 text-[11px] font-bold">Month:</span>
-                  {(['October 2026', 'November 2026', 'December 2026'] as const).map((m) => (
-                    <button
-                      key={m}
-                      onClick={() => {
-                        setSelectedCalendarMonth(m);
-                        if (m === 'October 2026') setSelectedCalendarDay(14);
-                        if (m === 'November 2026') setSelectedCalendarDay(14);
-                        if (m === 'December 2026') setSelectedCalendarDay(10);
-                      }}
-                      className={`px-3 py-1 rounded-lg font-bold transition-all ${
-                        selectedCalendarMonth === m
-                          ? 'bg-[var(--primary)] text-[var(--primary-foreground)] font-bold shadow-xs'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200'
-                      }`}
-                    >
-                      {m.split(' ')[0]}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* MAIN CALENDAR GRID & DAY INSPECTOR (SIDE-BY-SIDE ON DESKTOP) */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                
-                {/* LEFT (8 COLS): 31-DAY INTERACTIVE MONTHLY CALENDAR GRID */}
-                <div className="lg:col-span-8 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-4">
-                  <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                      <Calendar className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                      <span>{selectedCalendarMonth} Daily Attendance &amp; Events Ledger</span>
-                    </h3>
-                    <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
-                      <span className="flex items-center gap-1">
-                        <span className="h-2 w-2 rounded-full bg-emerald-500"></span>
-                        Present
-                      </span>
-                      <span className="flex items-center gap-1">
-                        <span className="h-2 w-2 rounded-full bg-red-500"></span>
-                        Leave
-                      </span>
-                      <span className="flex items-center gap-1">
-                        <span className="h-2 w-2 rounded-full bg-amber-500"></span>
-                        Holiday
-                      </span>
-                      <span className="flex items-center gap-1">
-                        <span className="h-2 w-2 rounded-full bg-purple-500"></span>
-                        Event
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* 7-Column Day Names */}
-                  <div className="grid grid-cols-7 gap-1.5 text-center text-[11px] font-bold text-slate-400 dark:text-slate-500 pb-1">
-                    <span>Mon</span>
-                    <span>Tue</span>
-                    <span>Wed</span>
-                    <span>Thu</span>
-                    <span>Fri</span>
-                    <span>Sat</span>
-                    <span>Sun</span>
-                  </div>
-
-                  {/* 31 Calendar Grid Cells (October 2026 starts on Thursday, so Mon-Wed padded with 3 empty slots) */}
-                  <div className="grid grid-cols-7 gap-1.5 text-xs">
-                    {/* Padding for Mon, Tue, Wed before Oct 1 (Thu) */}
-                    <div className="h-20 rounded-xl bg-slate-50/40 dark:bg-slate-900/40 border border-transparent"></div>
-                    <div className="h-20 rounded-xl bg-slate-50/40 dark:bg-slate-900/40 border border-transparent"></div>
-                    <div className="h-20 rounded-xl bg-slate-50/40 dark:bg-slate-900/40 border border-transparent"></div>
-
-                    {[
-                      { day: 1, weekday: 'Thu', status: isDemoStudent ? 'present' : 'upcoming', checkIn: isDemoStudent ? '08:05 AM' : undefined, rfid: isDemoStudent ? 'Gate 2' : undefined, periods: isDemoStudent ? '6/6 Attended' : '6 Periods Scheduled', notes: 'Normal school day' },
-                      { day: 2, weekday: 'Fri', status: 'holiday', holidayName: 'Gandhi Jayanti', holidayType: 'National Gazetted Holiday' },
-                      { day: 3, weekday: 'Sat', status: isDemoStudent ? 'present' : 'upcoming', checkIn: isDemoStudent ? '08:12 AM' : undefined, rfid: isDemoStudent ? 'Gate 1' : undefined, periods: isDemoStudent ? '4/4 Attended (Half Day)' : '4 Periods Scheduled', notes: 'Club activities' },
-                      { day: 4, weekday: 'Sun', status: 'weekend' },
-                      { day: 5, weekday: 'Mon', status: isDemoStudent ? 'present' : 'upcoming', checkIn: isDemoStudent ? '08:01 AM' : undefined, rfid: isDemoStudent ? 'Gate 2' : undefined, periods: isDemoStudent ? '6/6 Attended' : '6 Periods Scheduled', notes: 'Weekly assembly' },
-                      { day: 6, weekday: 'Tue', status: isDemoStudent ? 'present' : 'upcoming', checkIn: isDemoStudent ? '08:03 AM' : undefined, rfid: isDemoStudent ? 'Gate 2' : undefined, periods: isDemoStudent ? '6/6 Attended' : '6 Periods Scheduled' },
-                      { day: 7, weekday: 'Wed', status: isDemoStudent ? 'absent' : 'upcoming', leaveReason: isDemoStudent ? 'Approved Sick Leave' : undefined, doctorNote: isDemoStudent ? 'Dr. Sen Paediatrics note on record' : undefined, notes: isDemoStudent ? 'Viral fever — approved by Principal' : 'Regular School Day' },
-                      { day: 8, weekday: 'Thu', status: isDemoStudent ? 'present' : 'upcoming', checkIn: isDemoStudent ? '08:08 AM' : undefined, rfid: isDemoStudent ? 'Gate 2' : undefined, periods: isDemoStudent ? '6/6 Attended' : '6 Periods Scheduled' },
-                      { day: 9, weekday: 'Fri', status: isDemoStudent ? 'present' : 'upcoming', checkIn: isDemoStudent ? '08:04 AM' : undefined, rfid: isDemoStudent ? 'Gate 2' : undefined, periods: isDemoStudent ? '6/6 Attended' : '6 Periods Scheduled' },
-                      { day: 10, weekday: 'Sat', status: isDemoStudent ? 'present' : 'upcoming', checkIn: isDemoStudent ? '08:10 AM' : undefined, rfid: isDemoStudent ? 'Gate 1' : undefined, periods: isDemoStudent ? '4/4 Attended' : '4 Periods Scheduled', notes: 'Saturday Activity' },
-                      { day: 11, weekday: 'Sun', status: 'holiday', holidayName: 'Dussehra (Vijayadashami)', holidayType: 'Festival Public Holiday' },
-                      { day: 12, weekday: 'Mon', status: isDemoStudent ? 'present' : 'upcoming', checkIn: isDemoStudent ? '08:02 AM' : undefined, rfid: isDemoStudent ? 'Gate 2' : undefined, periods: isDemoStudent ? '6/6 Attended' : '6 Periods Scheduled' },
-                      { day: 13, weekday: 'Tue', status: isDemoStudent ? 'present' : 'upcoming', checkIn: isDemoStudent ? '08:05 AM' : undefined, rfid: isDemoStudent ? 'Gate 2' : undefined, periods: isDemoStudent ? '6/6 Attended' : '6 Periods Scheduled' },
-                      { day: 14, weekday: 'Wed', status: isDemoStudent ? 'present' : 'upcoming', isToday: isDemoStudent, checkIn: isDemoStudent ? '08:02 AM' : undefined, rfid: isDemoStudent ? 'Gate 2 Turnstile' : undefined, periods: isDemoStudent ? (isSchoolConcluded ? '6/6 Attended (Day Concluded)' : activePeriod ? `${activePeriod.periodNum.replace('P', '')}/6 Attended (${activePeriod.periodNum} Live)` : '6 Periods Scheduled') : '6 Periods Scheduled', notes: isSchoolConcluded ? 'Academic day concluded' : 'Classes in session' },
-                      { day: 15, weekday: 'Thu', status: 'upcoming', eventName: 'U-14 Football Trial Match', targetNav: 'calendar' },
-                      { day: 16, weekday: 'Fri', status: 'event', eventName: 'UT-2 Results Discussion Assembly', eventTime: '10:00 AM • Auditorium', targetNav: 'exams' },
-                      { day: 17, weekday: 'Sat', status: 'upcoming' },
-                      { day: 18, weekday: 'Sun', status: 'weekend' },
-                      { day: 19, weekday: 'Mon', status: 'event', eventName: 'Annual Cultural Day Rehearsal', eventTime: 'Stage Tech & Choir', targetNav: 'calendar' },
-                      { day: 20, weekday: 'Tue', status: 'upcoming' },
-                      { day: 21, weekday: 'Wed', status: 'upcoming' },
-                      { day: 22, weekday: 'Thu', status: 'upcoming' },
-                      { day: 23, weekday: 'Fri', status: 'upcoming' },
-                      { day: 24, weekday: 'Sat', status: 'event', eventName: 'CBSE Robotics & AI Fest', eventTime: 'Dual Portfolio Showcase', targetNav: 'portfolio' },
-                      { day: 25, weekday: 'Sun', status: 'weekend' },
-                      { day: 26, weekday: 'Mon', status: 'upcoming' },
-                      { day: 27, weekday: 'Tue', status: 'upcoming' },
-                      { day: 28, weekday: 'Wed', status: 'holiday', holidayName: 'Diwali Vacation Begins', holidayType: 'Festival Vacation (28 Oct – 04 Nov)' },
-                      { day: 29, weekday: 'Thu', status: 'holiday', holidayName: 'Choti Diwali', holidayType: 'Festival Vacation' },
-                      { day: 30, weekday: 'Fri', status: 'holiday', holidayName: 'Diwali (Lakshmi Puja)', holidayType: 'National Gazetted Holiday' },
-                      { day: 31, weekday: 'Sat', status: 'holiday', holidayName: 'Govardhan Puja', holidayType: 'Festival Vacation' }
-                    ].map((rawItem) => {
-                      // Check if there is a server event for this day in selectedCalendarMonth
-                      const serverEv = serverCalendarEvents.find(ev => {
-                        const dStr = (ev.date || '').toLowerCase();
-                        let targetMonth = 'October 2026';
-                        if (dStr.includes('oct') || dStr.includes('-10-')) targetMonth = 'October 2026';
-                        else if (dStr.includes('nov') || dStr.includes('-11-')) targetMonth = 'November 2026';
-                        else if (dStr.includes('dec') || dStr.includes('-12-')) targetMonth = 'December 2026';
-                        if (targetMonth !== selectedCalendarMonth) return false;
-                        const match = dStr.match(/\b([0-9]{1,2})\b/);
-                        return match && parseInt(match[1], 10) === rawItem.day;
-                      });
-
-                      const item = serverEv && rawItem.status !== 'holiday' ? {
-                        ...rawItem,
-                        status: 'event',
-                        eventName: serverEv.title,
-                        eventTime: `${serverEv.location || 'Campus'} • ${serverEv.date}`,
-                        notes: serverEv.description
-                      } : rawItem;
-
-                      const isSelected = selectedCalendarDay === item.day;
-                      
-                      // Filter match logic
-                      let isDimmed = false;
-                      if (calendarFilter === 'attendance' && item.status !== 'present' && item.status !== 'absent') isDimmed = true;
-                      if (calendarFilter === 'holidays' && item.status !== 'holiday') isDimmed = true;
-                      if (calendarFilter === 'events' && item.status !== 'event') isDimmed = true;
-
-                      return (
-                        <div
-                          key={item.day}
-                          onClick={() => setSelectedCalendarDay(item.day)}
-                          className={`min-h-[76px] p-2 rounded-xl border flex flex-col justify-between cursor-pointer transition-all ${
-                            isDimmed ? 'opacity-30' : 'opacity-100'
-                          } ${
-                            isSelected
-                              ? 'ring-2 ring-blue-500 border-blue-500 bg-blue-50/40 dark:bg-blue-950/40 shadow-xs'
-                              : item.isToday
-                              ? 'border-2 border-emerald-500 bg-emerald-50/30 dark:bg-emerald-950/20'
-                              : item.status === 'holiday'
-                              ? 'bg-amber-50/50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/60'
-                              : item.status === 'event'
-                              ? 'bg-purple-50/50 dark:bg-purple-950/30 border-purple-200 dark:border-purple-800/60'
-                              : item.status === 'absent'
-                              ? 'bg-red-50/50 dark:bg-red-950/30 border-red-200 dark:border-red-800/60'
-                              : 'bg-slate-50/70 dark:bg-slate-800/50 border-slate-200/80 dark:border-slate-800 hover:bg-white dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className={`font-mono font-bold text-xs ${
-                              item.isToday
-                                ? 'h-5 w-5 rounded-full bg-emerald-500 text-white flex items-center justify-center text-[10px]'
-                                : isSelected
-                                ? 'text-blue-600 dark:text-blue-400 font-black'
-                                : 'text-slate-800 dark:text-slate-200'
-                            }`}>
-                              {item.day}
-                            </span>
-                            
-                            {item.status === 'present' && (
-                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" title="Present"></span>
-                            )}
-                            {item.status === 'absent' && (
-                              <span className="h-1.5 w-1.5 rounded-full bg-red-500" title="Medical Leave"></span>
-                            )}
-                            {item.status === 'holiday' && (
-                              <span className="h-1.5 w-1.5 rounded-full bg-amber-500" title="Holiday"></span>
-                            )}
-                            {item.status === 'event' && (
-                              <span className="h-1.5 w-1.5 rounded-full bg-purple-500 animate-pulse" title="School Event"></span>
-                            )}
-                          </div>
-
-                          <div className="mt-1">
-                            {item.isToday ? (
-                              <span className="text-[9px] font-bold text-emerald-700 dark:text-emerald-400 block truncate">
-                                🟢 Today Present
-                              </span>
-                            ) : item.status === 'present' ? (
-                              <span className="text-[9px] font-medium text-emerald-600 dark:text-emerald-400 block truncate">
-                                🟢 {item.checkIn}
-                              </span>
-                            ) : item.status === 'absent' ? (
-                              <span className="text-[9px] font-bold text-red-600 dark:text-red-400 block truncate">
-                                🔴 Sick Leave
-                              </span>
-                            ) : item.status === 'holiday' ? (
-                              <span className="text-[9px] font-bold text-amber-700 dark:text-amber-400 block truncate">
-                                🟡 {item.holidayName?.split(' ')[0]}
-                              </span>
-                            ) : item.status === 'event' ? (
-                              <span className="text-[9px] font-bold text-purple-700 dark:text-purple-400 block truncate">
-                                🟣 {item.eventName?.split(' ')[0]}
-                              </span>
-                            ) : item.status === 'weekend' ? (
-                              <span className="text-[9px] text-slate-400 block truncate">
-                                Weekend
-                              </span>
-                            ) : (
-                              <span className="text-[9px] text-slate-400 block truncate">
-                                6 Periods
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* RIGHT (4 COLS): DAY INSPECTION DOSSIER & RFID TELEMETRY */}
-                <div className="lg:col-span-4 space-y-5">
-                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-4">
-                    <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-                      <div>
-                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Day Inspection Dossier</span>
-                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                          October {selectedCalendarDay}, 2026
-                        </h3>
-                      </div>
-                      <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                        (isDemoStudent && selectedCalendarDay === 14) ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800' :
-                        (isDemoStudent && selectedCalendarDay === 7) ? 'bg-red-100 dark:bg-red-950 text-red-800 dark:text-red-300 border border-red-200 dark:border-red-800' :
-                        selectedCalendarDay === 2 || selectedCalendarDay >= 28 ? 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800' :
-                        selectedCalendarDay === 16 || selectedCalendarDay === 24 ? 'bg-purple-100 dark:bg-purple-950 text-purple-800 dark:text-purple-300 border border-purple-200 dark:border-purple-800' :
-                        'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                      }`}>
-                        {(isDemoStudent && selectedCalendarDay === 14) ? '🟢 Present Today' :
-                         (isDemoStudent && selectedCalendarDay === 7) ? '🔴 Medical Leave' :
-                         selectedCalendarDay === 2 || selectedCalendarDay >= 28 ? '🟡 School Holiday' :
-                         selectedCalendarDay === 16 || selectedCalendarDay === 24 ? '🟣 Campus Event' :
-                         'Regular School Day'}
-                      </span>
-                    </div>
-
-                    {/* Telemetry Breakdown for Selected Day */}
-                    <div className="space-y-3 text-xs">
-                      {(isDemoStudent && selectedCalendarDay === 7) ? (
-                        <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 space-y-1.5">
-                          <span className="font-bold text-red-800 dark:text-red-300 block">Medical Leave Verification</span>
-                          <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                            Doctor Certificate: Mild viral fever &amp; pediatric rest advised. Approved by Class Teacher Mrs. Ananya Verma and School Nurse.
-                          </p>
-                          <span className="text-[10px] text-red-700 dark:text-red-400 font-semibold block">Excused Absences do not penalize CBSE Minimum 75% Rule.</span>
-                        </div>
-                      ) : selectedCalendarDay === 2 || selectedCalendarDay >= 28 ? (
-                        <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 space-y-1.5">
-                          <span className="font-bold text-amber-800 dark:text-amber-300 block">
-                            {selectedCalendarDay === 2 ? 'Gandhi Jayanti (National Holiday)' : 'Diwali & Chhath Puja Vacation (8 Days)'}
-                          </span>
-                          <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                            Online schooling platform scheduled session break. Online LMS homework repositories remain accessible.
-                          </p>
-                          <button
-                            onClick={() => setActiveNav('homework')}
-                            className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1"
-                          >
-                            <span>Open Holiday Homework Repository →</span>
-                          </button>
-                        </div>
-                      ) : selectedCalendarDay === 16 ? (
-                        <div className="p-3 rounded-xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 space-y-2">
-                          <span className="font-bold text-purple-800 dark:text-purple-300 block">Unit Test 2 Results Declaration Assembly</span>
-                          <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                            {isDemoStudent 
-                              ? 'Auditorium gathering for Class 8 term evaluation review. Aarav ranked #4 in section.' 
-                              : 'Auditorium gathering for Class 8 term evaluation review.'}
-                          </p>
-                          <button
-                            onClick={() => setActiveNav('exams')}
-                            className="w-full flex items-center justify-center gap-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white p-2 text-xs font-bold shadow-sm transition-all"
-                          >
-                            <GraduationCap className="h-3.5 w-3.5" />
-                            <span>Navigate to Exams &amp; Report Card</span>
-                          </button>
-                        </div>
-                      ) : selectedCalendarDay === 24 ? (
-                        <div className="p-3 rounded-xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 space-y-2">
-                          <span className="font-bold text-purple-800 dark:text-purple-300 block">CBSE Regional Robotics &amp; AI Exhibition</span>
-                          <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                            {isDemoStudent 
-                              ? 'Aarav presenting smart robotics controller and dual portfolio certificates.' 
-                              : 'CBSE Regional exhibition showcase and student presentations.'}
-                          </p>
-                          <button
-                            onClick={() => setActiveNav('portfolio')}
-                            className="w-full flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white p-2 text-xs font-bold shadow-sm transition-all"
-                          >
-                            <Trophy className="h-3.5 w-3.5" />
-                            <span>Navigate to Dual Portfolio</span>
-                          </button>
-                        </div>
-                      ) : isDemoStudent ? (
-                        <div className="space-y-2.5">
-                          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                            <div>
-                              <span className="text-[10px] font-bold text-slate-400 block uppercase">Morning Gate Punch</span>
-                              <span className="font-bold text-slate-900 dark:text-white">
-                                {selectedCalendarDay <= 14 ? '08:02 AM • Gate 2 Turnstile' : 'Scheduled 08:00 AM'}
-                              </span>
-                            </div>
-                            <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950 px-2 py-0.5 rounded-full">
-                              On Time
-                            </span>
-                          </div>
-
-                          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                            <div>
-                              <span className="text-[10px] font-bold text-slate-400 block uppercase">Homeroom Reporting · Room 204</span>
-                              <span className="font-bold text-slate-900 dark:text-white">
-                                {selectedCalendarDay <= 14 ? '08:15 AM • Faculty: Mrs. Verma' : 'Scheduled 08:15 AM'}
-                              </span>
-                            </div>
-                            <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950 px-2 py-0.5 rounded-full">
-                              Verified
-                            </span>
-                          </div>
-
-                          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 space-y-1.5">
-                            <span className="text-[10px] font-bold text-slate-400 block uppercase">Period Roll-Call Ledger</span>
-                            <div className="grid grid-cols-3 gap-1 text-[10px] text-center font-bold">
-                              <span className="p-1 rounded bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">P1: Physics ✓</span>
-                              <span className="p-1 rounded bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">P2: Chemistry ✓</span>
-                              <span className="p-1 rounded bg-blue-100 dark:bg-blue-900 text-blue-800 dark:text-blue-200">P3: Maths (Live)</span>
-                              <span className="p-1 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">P4: CS (11:15)</span>
-                              <span className="p-1 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">P5: SST (01:00)</span>
-                              <span className="p-1 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">P6: Choir (01:45)</span>
-                            </div>
-                          </div>
-
-                          <button
-                            onClick={() => setActiveNav('timetable')}
-                            className="w-full flex items-center justify-center gap-1.5 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 p-2 text-xs font-bold hover:bg-blue-100 dark:hover:bg-blue-900 transition-colors"
-                          >
-                            <CalendarDays className="h-3.5 w-3.5" />
-                            <span>View Full Timetable for This Day</span>
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="space-y-3">
-                          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 space-y-2">
-                            <div className="flex items-center justify-between">
-                              <span className="text-[10px] font-bold text-slate-400 block uppercase">Scheduled School Day</span>
-                              <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950 px-2 py-0.5 rounded-full">
-                                6 Periods
-                              </span>
-                            </div>
-                            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                              Classes are conducted according to your section timetable. Real-time attendance is logged during classroom roll-call.
-                            </p>
-                          </div>
-                          <button
-                            onClick={() => setActiveNav('timetable')}
-                            className="w-full flex items-center justify-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white p-2.5 text-xs font-bold shadow-sm transition-all cursor-pointer"
-                          >
-                            <Clock className="h-4 w-4" />
-                            <span>View Class Timetable &amp; Schedule</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-              </div>
-
-              {/* DYNAMIC MONTH-BASED VACATIONS & CAMPUS MILESTONES */}
-              {(() => {
-                const holidaysData: Record<string, Array<{ name: string; dates: string; type: string; days: string; day: number }>> = {
-                  'October 2026': [
-                    { name: 'Gandhi Jayanti', dates: '02 Oct 2026', type: 'National Gazetted Holiday', days: '1 Day', day: 2 },
-                    { name: 'Dussehra (Vijayadashami)', dates: '11 Oct 2026', type: 'Festival Public Holiday', days: '1 Day', day: 11 },
-                    { name: 'Diwali & Festival of Lights Break', dates: '28 Oct – 04 Nov 2026', type: 'Festival Vacation', days: '8 Days', day: 28 }
-                  ],
-                  'November 2026': [
-                    { name: 'Karnataka Rajyotsava', dates: '01 Nov 2026', type: 'State Public Holiday', days: '1 Day', day: 1 },
-                    { name: 'Guru Nanak Jayanti', dates: '15 Nov 2026', type: 'National Public Holiday', days: '1 Day', day: 15 }
-                  ],
-                  'December 2026': [
-                    { name: 'Winter Break & Christmas Holidays', dates: '23 Dec 2026 – 02 Jan 2027', type: 'Winter Vacation', days: '11 Days', day: 23 },
-                    { name: 'Christmas Day Celebration', dates: '25 Dec 2026', type: 'National Gazetted Holiday', days: '1 Day', day: 25 }
-                  ]
-                };
-
-                const eventsData: Record<string, Array<{ event: string; date: string; committee: string; targetNav: NavSection; day: number }>> = {
-                  'October 2026': [
-                    { event: 'UT-2 Marks Consolidated Report Card', date: 'Published 16 Oct', committee: 'Maths 46/50 • Science 48/50', targetNav: 'exams', day: 16 },
-                    { event: 'Annual Cultural Day Rehearsals', date: '19 Oct 2026', committee: 'Aarav in Western Choir & Stage Tech', targetNav: 'calendar', day: 19 },
-                    { event: 'Inter-School Science & Robotics Fest', date: '24 Oct 2026', committee: 'CBSE Regional Exhibition', targetNav: 'portfolio', day: 24 }
-                  ],
-                  'November 2026': [
-                    { event: 'Inter-School Basketball Finals', date: '08 Nov 2026', committee: 'Sports Complex Arena', targetNav: 'calendar', day: 8 },
-                    { event: 'Children’s Day & Science Carnival', date: '14 Nov 2026', committee: 'Class 8-A Exhibit Pavilion', targetNav: 'calendar', day: 14 },
-                    { event: 'All-India Mathematics Olympiad (Stage 1)', date: '22 Nov 2026', committee: 'Examination Hall B', targetNav: 'exams', day: 22 }
-                  ],
-                  'December 2026': [
-                    { event: 'Term 2 Summative Assessments (Pre-Boards)', date: '10 Dec – 21 Dec 2026', committee: 'Comprehensive Marks Card Generation', targetNav: 'exams', day: 10 },
-                    { event: 'Annual Athletics & Track Meet', date: '18 Dec 2026', committee: 'Sports Complex Track Field', targetNav: 'calendar', day: 18 },
-                    { event: 'Parent-Teacher Focus Table Progress Review', date: '22 Dec 2026', committee: 'Focus Table Evidence Audit with Guardian', targetNav: 'focus_table', day: 22 }
-                  ]
-                };
-
-                // Dynamically merge live events from database
-                if (serverCalendarEvents && serverCalendarEvents.length > 0) {
-                  serverCalendarEvents.forEach((ev: any) => {
-                    let targetMonth = 'November 2026';
-                    let targetDay = 15;
-                    const dStr = (ev.date || '').toLowerCase();
-                    if (dStr.includes('oct') || dStr.includes('-10-')) targetMonth = 'October 2026';
-                    else if (dStr.includes('nov') || dStr.includes('-11-')) targetMonth = 'November 2026';
-                    else if (dStr.includes('dec') || dStr.includes('-12-')) targetMonth = 'December 2026';
-
-                    const match = dStr.match(/\b([0-9]{1,2})\b/);
-                    if (match) targetDay = parseInt(match[1], 10);
-
-                    if (eventsData[targetMonth] && !eventsData[targetMonth].some(e => e.event.toLowerCase() === (ev.title || '').toLowerCase())) {
-                      eventsData[targetMonth].push({
-                        event: ev.title,
-                        date: ev.date,
-                        committee: `${ev.location || 'Campus'} • ${ev.description || 'School Event'}`,
-                        targetNav: 'calendar' as NavSection,
-                        day: targetDay
-                      });
-                    }
-                  });
-                }
-
-                const currentHolidays = holidaysData[selectedCalendarMonth] || [];
-                const currentEvents = eventsData[selectedCalendarMonth] || [];
-
-                return (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    {/* Month-Filtered Upcoming Holidays */}
-                    <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm space-y-4">
-                      <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-                        <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                          <Calendar className="h-4 w-4 text-purple-600 dark:text-purple-400" />
-                          <span>Official Holidays for {selectedCalendarMonth}</span>
-                        </h3>
-                        <span className="rounded-full bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 px-2 py-0.5 text-[10px] font-bold">
-                          {currentHolidays.length} Holidays
-                        </span>
-                      </div>
-
-                      <div className="space-y-3">
-                        {currentHolidays.map((item, idx) => (
-                          <div 
-                            key={idx} 
-                            onClick={() => setSelectedCalendarDay(item.day)}
-                            className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between text-xs cursor-pointer hover:border-amber-400 transition-colors"
-                          >
-                            <div>
-                              <span className="font-bold text-slate-900 dark:text-white block">{item.name}</span>
-                              <span className="text-[11px] text-slate-500 dark:text-slate-400">{item.dates} • {item.type}</span>
-                            </div>
-                            <span className="rounded-full bg-purple-100 dark:bg-purple-950 text-purple-800 dark:text-purple-300 px-2.5 py-0.5 text-[10px] font-bold">
-                              {item.days}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Month-Filtered Key Campus Milestones */}
-                    <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm space-y-4">
-                      <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-                        <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                          <Sparkles className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                          <span>Campus Events for {selectedCalendarMonth}</span>
-                        </h3>
-                        <span className="rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 px-2 py-0.5 text-[10px] font-bold">
-                          {currentEvents.length} Milestones
-                        </span>
-                      </div>
-
-                      <div className="space-y-3">
-                        {currentEvents.map((item, idx) => (
-                          <div 
-                            key={idx} 
-                            onClick={() => {
-                              if (item.targetNav === 'calendar') {
-                                setSelectedCalendarDay(item.day);
-                              } else {
-                                setActiveNav(item.targetNav);
-                              }
-                            }}
-                            className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 space-y-1 text-xs cursor-pointer hover:border-blue-400 transition-colors group"
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="font-bold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 flex items-center gap-1.5">
-                                <span>{item.event}</span>
-                                <ArrowRight className="h-3 w-3 opacity-0 group-hover:opacity-100 transition-opacity" />
-                              </span>
-                              <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400">{item.date}</span>
-                            </div>
-                            <span className="text-[11px] text-slate-500 dark:text-slate-400 block">{item.committee}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
-
+          {activeNav === 'materials' && (
+            <div className="space-y-6 max-w-7xl mx-auto">
+              <StudyMaterialsVault role="student" defaultClass="Class 8" />
             </div>
           )}
 

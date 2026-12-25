@@ -67,19 +67,33 @@ export function CRMBoard({
   };
 
   const filteredEnquiries = useMemo(() => {
-    return enquiries.filter((e) => {
-      if (selectedStage !== 'all' && e.stage !== selectedStage) return false;
-      if (classFilter !== 'ALL' && e.target_grade !== classFilter) return false;
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const matchName = e.student_name.toLowerCase().includes(q);
-        const matchParent = e.parent_name.toLowerCase().includes(q);
-        const matchPhone = e.phone.includes(q);
-        const matchGrade = e.target_grade.toLowerCase().includes(q);
-        if (!matchName && !matchParent && !matchPhone && !matchGrade) return false;
-      }
-      return true;
-    });
+    const stagePriority: Record<string, number> = {
+      new: 0,
+      followup: 1,
+      visit: 2,
+      converted: 3,
+      dropped: 4,
+    };
+    return enquiries
+      .filter((e) => {
+        if (selectedStage !== 'all' && e.stage !== selectedStage) return false;
+        if (classFilter !== 'ALL' && e.target_grade !== classFilter) return false;
+        if (searchQuery.trim()) {
+          const q = searchQuery.toLowerCase();
+          const matchName = e.student_name.toLowerCase().includes(q);
+          const matchParent = e.parent_name.toLowerCase().includes(q);
+          const matchPhone = e.phone.includes(q);
+          const matchGrade = e.target_grade.toLowerCase().includes(q);
+          if (!matchName && !matchParent && !matchPhone && !matchGrade) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const pa = stagePriority[a.stage] ?? 9;
+        const pb = stagePriority[b.stage] ?? 9;
+        if (pa !== pb) return pa - pb;
+        return b.id - a.id;
+      });
   }, [enquiries, selectedStage, classFilter, searchQuery]);
 
   const stageCounts = useMemo(() => {
@@ -195,6 +209,41 @@ export function CRMBoard({
         })}
       </div>
 
+      {/* ── 1B. STAGE SEGREGATION PILLS (NEW ENQUIRIES FIRST) ── */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {([
+          { id: 'all', label: 'All Enquiries', count: stageCounts.all },
+          { id: 'new', label: "New / Today's Enquiries", count: stageCounts.new },
+          { id: 'followup', label: 'In Follow-up', count: stageCounts.followup },
+          { id: 'visit', label: 'Counseling / Demo', count: stageCounts.visit },
+          { id: 'converted', label: 'Enrolled (SIS)', count: stageCounts.converted },
+          { id: 'dropped', label: 'Dropped', count: stageCounts.dropped },
+        ] as const).map((tab) => {
+          const active = selectedStage === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSelectedStage(tab.id)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                active
+                  ? 'bg-[#2563EB] text-[#FFFFFF] border-[#1D4ED8] shadow-2xs'
+                  : 'bg-[#FFFFFF] text-[#475569] border-[#E2E8F0] hover:border-[#2563EB] hover:text-[#0F172A]'
+              }`}
+            >
+              <span>{tab.label}</span>
+              <span
+                className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold tabular-nums ${
+                  active ? 'bg-white/20 text-white' : 'bg-[#F1F5F9] text-[#475569]'
+                }`}
+              >
+                {tab.count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
       {/* ── 2. SINGLE-ROW COMPACT SEARCH, CLASS FILTER & VIEW TOGGLE ── */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-3.5 rounded-2xl bg-[#FFFFFF] border border-[#E2E8F0]">
         <div className="relative flex-1 min-w-0">
@@ -305,8 +354,9 @@ export function CRMBoard({
                 <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#1E293B] text-[13px]">
                   {filteredEnquiries.map((enquiry) => {
                     const isConverted = enquiry.stage === 'converted';
+                    const isNew = enquiry.stage === 'new';
                     return (
-                      <tr key={enquiry.id}>
+                      <tr key={enquiry.id} className={isNew ? 'bg-blue-50/40 dark:bg-blue-950/15' : undefined}>
                         <td className="py-3.5 px-4">
                           <div className="flex items-center gap-3">
                             <div className="h-9 w-9 rounded-xl bg-[#F8FAFC] text-[#2563EB] border border-[#E2E8F0] font-bold text-xs flex items-center justify-center shrink-0">
@@ -320,6 +370,11 @@ export function CRMBoard({
                                 >
                                   {enquiry.student_name}
                                 </Link>
+                                {isNew && (
+                                  <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-blue-100 text-blue-700 border border-blue-200">
+                                    New
+                                  </span>
+                                )}
                                 <span className="px-2 py-0.5 rounded-md text-xs font-semibold font-mono bg-[#F1F5F9] dark:bg-[#1E293B] text-[#475569]">
                                   {enquiry.target_grade}
                                 </span>

@@ -36,18 +36,21 @@ import {
   ShieldCheck,
   Upload,
   ExternalLink,
-  FileSpreadsheet
+  FileSpreadsheet,
+  LayoutDashboard,
+  Clock
 } from 'lucide-react';
 import { Footer } from '@/components/footer';
 import { api } from '@/lib/api';
+import { EscalateToAdminButton, AssignedDirectivesPanel } from '@/components/escalate-to-admin-button';
 import { useAuth } from '@/lib/auth-context';
-import { AdmissionEnquiry } from '@/lib/types';
+import { AdmissionEnquiry, AdmissionFollowup } from '@/lib/types';
 import { exportToCsv } from '@/lib/export-utils';
 import { DocumentViewerModal, DocumentPreviewData } from '@/components/document-viewer-modal';
 import { FollowupQueueCard } from '@/components/admissions/followup-queue-card';
 import { ConfirmEnrollmentModal } from '@/components/admissions/confirm-enrollment-modal';
 
-type CrmFilter = 'all' | 'due_today' | 'active' | 'passive' | 'converted' | 'dropped';
+type CrmFilter = 'overview' | 'new_enquiries' | 'followups' | 'all' | 'due_today' | 'active' | 'passive' | 'converted' | 'dropped';
 
 export default function AdmissionsCoordinatorPage() {
   const router = useRouter();
@@ -59,7 +62,9 @@ export default function AdmissionsCoordinatorPage() {
 
   // Enquiries State
   const [enquiries, setEnquiries] = useState<AdmissionEnquiry[]>([]);
-  const [crmFilter, setCrmFilter] = useState<CrmFilter>('all');
+  const [followups, setFollowups] = useState<AdmissionFollowup[]>([]);
+  const [followupRefreshKey, setFollowupRefreshKey] = useState(0);
+  const [crmFilter, setCrmFilter] = useState<CrmFilter>('overview');
   const [searchQuery, setSearchQuery] = useState('');
 
   // ── Bulk Import Modal State ──
@@ -167,14 +172,12 @@ export default function AdmissionsCoordinatorPage() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const enqRes = await api.getEnquiries();
+      const [enqRes, fuRes] = await Promise.all([
+        api.getEnquiries(),
+        api.getAdmissionFollowups().catch(() => [] as AdmissionFollowup[]),
+      ]);
       setEnquiries(enqRes);
-      
-      const today = new Date().toISOString().split('T')[0];
-      const hasDueToday = enqRes.some(e => e.stage !== 'converted' && e.stage !== 'dropped' && e.next_followup_date && e.next_followup_date.slice(0, 10) <= today);
-      if (!hasDueToday) {
-        setCrmFilter('active');
-      }
+      setFollowups(Array.isArray(fuRes) ? fuRes : []);
     } catch (err) {
       console.error('Failed to load admissions data', err);
     } finally {
@@ -196,7 +199,17 @@ export default function AdmissionsCoordinatorPage() {
     return enq.next_followup_date.slice(0, 10) <= todayStr;
   };
 
+  // Helper: Is New / Unscheduled Enquiry (e.g., Website Form or fresh walk-in without follow-up scheduled yet)
+  const isNewEnquiry = (enq: AdmissionEnquiry) => {
+    if (enq.stage === 'converted' || enq.stage === 'dropped') return false;
+    return enq.stage === 'new' || !enq.next_followup_date;
+  };
+
   // Pipeline Metrics
+  const newEnquiriesList = useMemo(() => enquiries.filter(isNewEnquiry), [enquiries]);
+  const newEnquiriesCount = newEnquiriesList.length;
+  const pendingFollowupsCount = useMemo(() => followups.filter(f => f.status === 'Pending').length, [followups]);
+  const scheduledFollowupsCount = useMemo(() => followups.filter(f => f.status === 'Scheduled').length, [followups]);
   const dueTodayCount = useMemo(() => enquiries.filter(isDueToday).length, [enquiries, todayStr]);
   const activeCount = useMemo(() => enquiries.filter(e => e.stage !== 'converted' && e.stage !== 'dropped' && e.lead_temperature !== 'cold').length, [enquiries]);
   const passiveCount = useMemo(() => enquiries.filter(e => e.stage !== 'converted' && e.stage !== 'dropped' && e.lead_temperature === 'cold').length, [enquiries]);
@@ -216,6 +229,7 @@ export default function AdmissionsCoordinatorPage() {
       if (!matchesSearch) return false;
 
       // Tab filter
+      if (crmFilter === 'new_enquiries') return isNewEnquiry(enq);
       if (crmFilter === 'due_today') return isDueToday(enq);
       if (crmFilter === 'active') return enq.stage !== 'converted' && enq.stage !== 'dropped' && enq.lead_temperature !== 'cold';
       if (crmFilter === 'passive') return enq.stage !== 'converted' && enq.stage !== 'dropped' && enq.lead_temperature === 'cold';
@@ -553,6 +567,8 @@ Vihaan Iyer,Grade 7,Narayanan Iyer,n.iyer@corporate.in,+91 98401 55667,Social Me
     setScheduleNote('');
     const updated = await api.getEnquiries();
     setEnquiries(updated);
+    api.getAdmissionFollowups().then((fu) => setFollowups(Array.isArray(fu) ? fu : [])).catch(() => {});
+    setFollowupRefreshKey((k) => k + 1);
     triggerToast(`Follow-up scheduled for ${sName} on ${scheduledDateTime}`);
   };
 
@@ -759,6 +775,9 @@ Vihaan Iyer,Grade 7,Narayanan Iyer,n.iyer@corporate.in,+91 98401 55667,Social Me
               </span>
             )}
             {[
+              { id: 'overview', label: 'Dashboard Overview', icon: LayoutDashboard, badge: null, badgeType: 'blue' },
+              { id: 'new_enquiries', label: "New / Today's Enquiries", icon: Sparkles, badge: newEnquiriesCount > 0 ? `${newEnquiriesCount} New` : '0', badgeType: newEnquiriesCount > 0 ? 'blue' : 'slate' },
+              { id: 'followups', label: 'Follow-up Schedules', icon: Clock, badge: pendingFollowupsCount > 0 ? `${pendingFollowupsCount} Pending` : `${scheduledFollowupsCount}`, badgeType: pendingFollowupsCount > 0 ? 'rose' : 'emerald' },
               { id: 'all', label: 'All Inquiries', icon: Users, badge: `${enquiries.length}`, badgeType: 'slate' },
               { id: 'active', label: 'Active Leads ⚡', icon: Users, badge: `${activeCount}`, badgeType: 'blue' },
               { id: 'passive', label: 'Passive Leads 💤', icon: Users, badge: `${passiveCount}`, badgeType: 'slate' },
@@ -850,8 +869,8 @@ Vihaan Iyer,Grade 7,Narayanan Iyer,n.iyer@corporate.in,+91 98401 55667,Social Me
             </div>
           </div>
 
-          {/* Action Buttons: ONLY visible in All Inquiries / Active Pipeline view as requested */}
-          {(crmFilter === 'all' || crmFilter === 'active') && (
+          {/* Action Buttons: visible in Overview, New Enquiries, All Inquiries, and Active Pipeline */}
+          {(crmFilter === 'overview' || crmFilter === 'new_enquiries' || crmFilter === 'all' || crmFilter === 'active') && (
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 onClick={handleExportCsv}
@@ -887,60 +906,235 @@ Vihaan Iyer,Grade 7,Narayanan Iyer,n.iyer@corporate.in,+91 98401 55667,Social Me
           )}
         </div>
 
-        {/* ── PRIORITY BANNER: Today's Calling Queue ── */}
-        <div className={`p-4 rounded-2xl border transition-all flex flex-col md:flex-row md:items-center justify-between gap-3 ${
-          dueTodayCount > 0 
-            ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200' 
-            : 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-200'
-        }`}>
-          <div className="flex items-center gap-3">
-            <div className={`h-10 w-10 rounded-xl flex items-center justify-center shrink-0 ${
-              dueTodayCount > 0 ? 'bg-amber-500 text-white animate-pulse' : 'bg-emerald-500 text-white'
-            }`}>
-              <PhoneCall className="h-5 w-5" />
-            </div>
-            <div>
-              <h3 className="text-xs font-bold">
-                {dueTodayCount > 0 
-                  ? `Today's Follow-up Queue: ${dueTodayCount} Call${dueTodayCount > 1 ? 's' : ''} Scheduled for Today`
-                  : `All Follow-up Calls Completed for Today!`}
-              </h3>
-              <p className="text-[11px] opacity-80 mt-0.5">
-                {dueTodayCount > 0 
-                  ? 'Connect with parents, log what they said, and either schedule the next date or convert to SIS.'
-                  : 'No pending calls in queue right now. You can check active or passive leads, register new inquiries, or verify documents.'}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {dueTodayCount > 0 && crmFilter !== 'due_today' && (
+        {/* ── DASHBOARD OVERVIEW (Default Role Landing View) ── */}
+        {crmFilter === 'overview' && (
+          <div className="space-y-5">
+            <AssignedDirectivesPanel
+              domain="admissions"
+              roleLabel="Admissions Coordinator"
+              onToast={triggerToast}
+            />
+            {/* KPI Summary Strip */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               <button
-                onClick={() => setCrmFilter('due_today')}
-                className="px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5"
+                type="button"
+                onClick={() => setCrmFilter('new_enquiries')}
+                className="text-left rounded-2xl border border-blue-200/80 dark:border-blue-900/60 bg-white dark:bg-slate-900 p-4 shadow-xs hover:border-blue-400 dark:hover:border-blue-700 transition-all cursor-pointer group"
               >
-                <span>View Today's Calls ({dueTodayCount})</span>
-                <ArrowRight className="h-3.5 w-3.5" />
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">New Enquiries</span>
+                  <Sparkles className="h-4 w-4 text-blue-500" />
+                </div>
+                <p className="text-2xl font-black text-slate-900 dark:text-white mt-1.5">{newEnquiriesCount}</p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 group-hover:text-blue-600 dark:group-hover:text-blue-400">Website &amp; fresh unscheduled leads &rarr;</p>
               </button>
-            )}
+
+              <button
+                type="button"
+                onClick={() => setCrmFilter('followups')}
+                className="text-left rounded-2xl border border-rose-200/80 dark:border-rose-900/60 bg-white dark:bg-slate-900 p-4 shadow-xs hover:border-rose-400 dark:hover:border-rose-700 transition-all cursor-pointer group"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400">Pending Follow-ups</span>
+                  <AlertCircle className="h-4 w-4 text-rose-500" />
+                </div>
+                <p className="text-2xl font-black text-slate-900 dark:text-white mt-1.5">{pendingFollowupsCount}</p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 group-hover:text-rose-600 dark:group-hover:text-rose-400">Time-passed scheduled calls &rarr;</p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setCrmFilter('followups')}
+                className="text-left rounded-2xl border border-amber-200/80 dark:border-amber-900/60 bg-white dark:bg-slate-900 p-4 shadow-xs hover:border-amber-400 dark:hover:border-amber-700 transition-all cursor-pointer group"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">Upcoming Scheduled</span>
+                  <Clock className="h-4 w-4 text-amber-500" />
+                </div>
+                <p className="text-2xl font-black text-slate-900 dark:text-white mt-1.5">{scheduledFollowupsCount}</p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 group-hover:text-amber-600 dark:group-hover:text-amber-400">Planned callback queue &rarr;</p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setCrmFilter('converted')}
+                className="text-left rounded-2xl border border-emerald-200/80 dark:border-emerald-900/60 bg-white dark:bg-slate-900 p-4 shadow-xs hover:border-emerald-400 dark:hover:border-emerald-700 transition-all cursor-pointer group"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">Enrolled (SIS)</span>
+                  <UserCheck className="h-4 w-4 text-emerald-500" />
+                </div>
+                <p className="text-2xl font-black text-slate-900 dark:text-white mt-1.5">{convertedCount}</p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 group-hover:text-emerald-600 dark:group-hover:text-emerald-400">Total pipeline: {enquiries.length} &rarr;</p>
+              </button>
+            </div>
+
+            {/* Section 1: New & Website Enquiries (Separate from Scheduled Follow-ups) */}
+            <div className="rounded-2xl border border-blue-200/80 dark:border-blue-900/60 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-xs space-y-3.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-start gap-2.5">
+                  <div className="h-9 w-9 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 flex items-center justify-center shrink-0">
+                    <Sparkles className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                      <span>New &amp; Today&apos;s Enquiries (Unscheduled)</span>
+                      <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300 text-[10px] font-bold">
+                        {newEnquiriesCount} New
+                      </span>
+                    </h2>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Fresh website &amp; walk-in enquiries awaiting first contact. Scheduling a follow-up moves them into the Follow-up Tracker below.
+                    </p>
+                  </div>
+                </div>
+                {newEnquiriesCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setCrmFilter('new_enquiries')}
+                    className="self-start sm:self-auto px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/50 dark:hover:bg-blue-950 text-blue-700 dark:text-blue-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <span>View All ({newEnquiriesCount})</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {newEnquiriesList.length === 0 ? (
+                <div className="py-5 px-4 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No unscheduled new enquiries right now. New website form submissions will appear here first.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {newEnquiriesList.slice(0, 6).map((enq) => (
+                    <div
+                      key={enq.id}
+                      onClick={() => router.push(`/admissions_coordinator/leads/${enq.id}`)}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 p-3.5 flex flex-col justify-between gap-2.5 cursor-pointer hover:border-blue-400 dark:hover:border-blue-600 transition-all"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-xs font-black text-slate-900 dark:text-white truncate">{enq.student_name}</p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {enq.target_grade} &bull; {enq.parent_name}
+                            </p>
+                          </div>
+                          <span className="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-700 dark:bg-blue-950/80 dark:text-blue-300">
+                            {enq.source || 'Website'}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300">
+                          <a
+                            href={`tel:${enq.phone}`}
+                            onClick={(e) => e.stopPropagation()}
+                            className="flex items-center gap-1 font-mono font-bold text-blue-600 dark:text-blue-400 hover:underline"
+                          >
+                            <Phone className="h-3 w-3" />
+                            <span>{enq.phone}</span>
+                          </a>
+                          <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">New Lead</span>
+                        </div>
+                        {enq.notes && (
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900/70 rounded-lg px-2.5 py-1.5 border border-slate-200/70 dark:border-slate-700/70 line-clamp-2">
+                            {enq.notes}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-1" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => openScheduleModal(enq)}
+                          className="flex-1 py-1.5 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <Calendar className="h-3 w-3" />
+                          <span>Schedule Call</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => router.push(`/admissions_coordinator/leads/${enq.id}`)}
+                          className="py-1.5 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-bold flex items-center justify-center cursor-pointer"
+                          title="Open Lead Dossier"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Section 2: Follow-up Schedule & Pending Tracker */}
+            <FollowupQueueCard
+              refreshKey={followupRefreshKey}
+              onUpdated={async () => {
+                await loadData();
+                triggerToast('Follow-up outcome saved & lead status updated!');
+              }}
+            />
           </div>
-        </div>
+        )}
 
-        {/* ── SEPARATE FOLLOW-UP SCHEDULE & PENDING TRACKER CARD ── */}
-        <FollowupQueueCard
-          onUpdated={async () => {
-            const updated = await api.getEnquiries();
-            setEnquiries(updated);
-            triggerToast('Follow-up outcome saved & lead status updated!');
-          }}
-        />
+        {/* ── FOLLOW-UP SCHEDULES VIEW ── */}
+        {crmFilter === 'followups' && (
+          <div className="space-y-4">
+            <div className={`p-4 rounded-2xl border transition-all flex flex-col md:flex-row md:items-center justify-between gap-3 ${
+              dueTodayCount > 0 
+                ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200' 
+                : 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-200'
+            }`}>
+              <div className="flex items-center gap-3">
+                <div className={`h-10 w-10 rounded-xl flex items-center justify-center shrink-0 ${
+                  dueTodayCount > 0 ? 'bg-amber-500 text-white animate-pulse' : 'bg-emerald-500 text-white'
+                }`}>
+                  <PhoneCall className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-xs font-bold">
+                    {dueTodayCount > 0 
+                      ? `Today's Follow-up Queue: ${dueTodayCount} Call${dueTodayCount > 1 ? 's' : ''} Scheduled for Today`
+                      : `All Follow-up Calls Completed for Today!`}
+                  </h3>
+                  <p className="text-[11px] opacity-80 mt-0.5">
+                    {dueTodayCount > 0 
+                      ? 'Connect with parents, log what they said, and either schedule the next date or convert to SIS.'
+                      : 'No pending calls in queue right now. You can check new enquiries, active or passive leads.'}
+                  </p>
+                </div>
+              </div>
+              {dueTodayCount > 0 && (
+                <button
+                  onClick={() => setCrmFilter('due_today')}
+                  className="px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5 self-start md:self-auto"
+                >
+                  <span>View Today&apos;s Calls ({dueTodayCount})</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
 
+            <FollowupQueueCard
+              refreshKey={followupRefreshKey}
+              onUpdated={async () => {
+                await loadData();
+                triggerToast('Follow-up outcome saved & lead status updated!');
+              }}
+            />
+          </div>
+        )}
+
+        {/* ── ENQUIRY PIPELINE LIST VIEWS (New Enquiries / All / Active / Passive / Due Today / Enrolled / Dropped) ── */}
+        {crmFilter !== 'overview' && crmFilter !== 'followups' && (
+          <>
         {/* ── Search Bar & View Title ── */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
           <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200">
             <Users className="h-4 w-4 text-blue-600 dark:text-blue-400" />
             <span>
-              {crmFilter === 'due_today' ? "Today's Follow-up Queue"
+              {crmFilter === 'new_enquiries' ? "New / Today's Enquiries (Unscheduled)"
+                : crmFilter === 'due_today' ? "Today's Follow-up Queue"
                 : crmFilter === 'active' ? "Active Leads (Engaged / Immediate Follow-up)"
                 : crmFilter === 'passive' ? "Passive Leads (Nurturing Queue)"
                 : crmFilter === 'converted' ? "Enrolled Students (SIS)"
@@ -1208,6 +1402,8 @@ Vihaan Iyer,Grade 7,Narayanan Iyer,n.iyer@corporate.in,+91 98401 55667,Social Me
               );
             })}
           </div>
+        )}
+          </>
         )}
         <Footer />
         </main>

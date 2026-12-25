@@ -24,6 +24,7 @@ interface ExitClearanceModalProps {
   clearance: ExitClearance;
   onVerifyPhysical?: (scanUrl?: string) => Promise<void>;
   onDigitalSign?: () => Promise<void>;
+  onRevertClearance?: () => Promise<void>;
   role: 'admin' | 'parent';
 }
 
@@ -31,13 +32,19 @@ export function ExitClearanceView({
   clearance, 
   onVerifyPhysical, 
   onDigitalSign, 
+  onRevertClearance,
   role 
 }: ExitClearanceModalProps) {
   const [loading, setLoading] = useState(false);
+  const [reverting, setReverting] = useState(false);
+  const [confirmRevert, setConfirmRevert] = useState(false);
+  const [digitalSigName, setDigitalSigName] = useState('');
+  const [digitalSigAgreed, setDigitalSigAgreed] = useState(false);
   const [clearanceCheck, setClearanceCheck] = useState<ClearanceCheckResult | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewDocOpen, setPreviewDocOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
   useEffect(() => {
     if (clearance.student_id) {
@@ -57,11 +64,30 @@ export function ExitClearanceView({
     if (!onVerifyPhysical) return;
     setLoading(true);
     try {
-      const scanUrl = selectedFile ? `/assets/scans/${selectedFile.name}` : '/assets/signed_tc_handover_slip.pdf';
+      let scanUrl = '/assets/signed_tc_handover_slip.pdf';
+      if (selectedFile) {
+        try {
+          const uploaded = await api.uploadOfficialDocumentFile(selectedFile);
+          scanUrl = uploaded.file_url;
+        } catch {
+          scanUrl = `/assets/scans/${selectedFile.name}`;
+        }
+      }
       await onVerifyPhysical(scanUrl);
       setSelectedFile(null);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleRevert = async () => {
+    if (!onRevertClearance) return;
+    setReverting(true);
+    try {
+      await onRevertClearance();
+      setConfirmRevert(false);
+    } finally {
+      setReverting(false);
     }
   };
 
@@ -103,7 +129,7 @@ export function ExitClearanceView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           {isCompleted && (
             <div className="flex items-center gap-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 px-3 py-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
               <Lock className="h-3.5 w-3.5" />
@@ -111,6 +137,38 @@ export function ExitClearanceView({
             </div>
           )}
 
+          {role === 'admin' && onRevertClearance && (
+            !confirmRevert ? (
+              <button
+                type="button"
+                onClick={() => setConfirmRevert(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 px-3 py-1.5 text-xs font-bold text-rose-700 dark:text-rose-300 transition-colors cursor-pointer"
+                title="Revert / Undo initialized TC and restore student to Active"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Revert / Undo TC</span>
+              </button>
+            ) : (
+              <div className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/60 px-2.5 py-1">
+                <span className="text-[11px] font-bold text-rose-700 dark:text-rose-300">Undo TC?</span>
+                <button
+                  type="button"
+                  onClick={handleRevert}
+                  disabled={reverting}
+                  className="px-2 py-0.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {reverting ? 'Reverting...' : 'Confirm'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmRevert(false)}
+                  className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-semibold border border-slate-200 dark:border-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            )
+          )}
         </div>
       </div>
 
@@ -209,14 +267,38 @@ export function ExitClearanceView({
           </div>
 
           {role === 'parent' && !clearance.digital_parent_approved && (
-            <button
-              onClick={handleDigitalSign}
-              disabled={loading}
-              className="mt-4 flex items-center justify-center gap-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white px-4 py-2 text-xs font-bold shadow-sm transition-all cursor-pointer"
-            >
-              <Stamp className="h-3.5 w-3.5" />
-              <span>{loading ? 'Signing...' : 'Provide In-App Digital Approval'}</span>
-            </button>
+            <div className="mt-4 space-y-2.5">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Parent Digital Signature (Full Name)
+                </label>
+                <input
+                  type="text"
+                  value={digitalSigName}
+                  onChange={(e) => setDigitalSigName(e.target.value)}
+                  placeholder="Type your full name to digitally sign..."
+                  className="w-full rounded-xl border border-purple-200 dark:border-purple-800 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-purple-500/20"
+                />
+              </div>
+              <label className="flex items-start gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={digitalSigAgreed}
+                  onChange={(e) => setDigitalSigAgreed(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-purple-600 focus:ring-purple-500"
+                />
+                <span>I confirm my digital signature for Transfer Certificate (TC) clearance.</span>
+              </label>
+              <button
+                type="button"
+                onClick={handleDigitalSign}
+                disabled={loading || digitalSigName.trim().length < 2 || !digitalSigAgreed}
+                className="w-full flex items-center justify-center gap-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white px-4 py-2 text-xs font-bold shadow-sm transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Stamp className="h-3.5 w-3.5" />
+                <span>{loading ? 'Signing...' : 'Sign & Approve TC Digitally'}</span>
+              </button>
+            </div>
           )}
 
           {role === 'admin' && !clearance.digital_parent_approved && (
@@ -337,7 +419,19 @@ export function ExitClearanceView({
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            {clearance.physical_scan_url && clearance.physical_scan_url.startsWith('/uploads/') && (
+              <a
+                href={`${apiBase}${clearance.physical_scan_url}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                download
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-md shadow-blue-600/20 transition-all cursor-pointer"
+              >
+                <ExternalLink className="h-4 w-4" />
+                <span>Download Uploaded TC</span>
+              </a>
+            )}
             <button
               type="button"
               onClick={() => openAndPrintOfficialDocument('Official Transfer Certificate (TC)', clearance.student_name, `OIS-2026-TC-${clearance.id || '9921'}`)}
