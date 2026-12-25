@@ -66,6 +66,16 @@ const defaultUsers: Record<UserRole, User> = {
     avatar: 'https://images.unsplash.com/photo-1580489944761-15a19d654956?w=150',
     phone: '+91 98111 00009'
   },
+  operation_coordinator: {
+    id: 11,
+    name: 'Mr. Karthik Rao',
+    username: 'operation_coord',
+    email: 'ops.lead@edu360.internal',
+    role: 'operation_coordinator',
+    school_code: 'EDU-GLOBAL-360',
+    avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150',
+    phone: '+91 98111 00011'
+  },
   admissions_coordinator: {
     id: 10,
     name: 'Ms. Sneha Kulkarni',
@@ -135,6 +145,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     '/exam_coordinator',
     '/admissions_coordinator',
     '/accounts_coordinator',
+    '/transport_coordinator',
+    '/inventory_coordinator',
+    '/operation_coordinator',
     '/teacher',
     '/parent',
     '/student',

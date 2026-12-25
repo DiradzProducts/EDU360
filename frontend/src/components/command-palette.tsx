@@ -121,6 +121,10 @@ export function CommandPalette({ isOpen, onClose, currentRole = 'admin' }: Comma
         return 'Search secrecy vault, QP blueprints, hall allocations...';
       case 'admissions_coordinator':
         return 'Search prospective leads, campus inquiries, TC intake...';
+      case 'transport_coordinator':
+        return 'Search fleet radar, RTO compliance, driver roster, tasks...';
+      case 'inventory_coordinator':
+        return 'Search lab store, hardware assets, custody logs, PO/GRN...';
       default:
         return 'Type a command, student name, task, or module...';
     }
@@ -1052,6 +1056,96 @@ export function CommandPalette({ isOpen, onClose, currentRole = 'admin' }: Comma
         tab: 'crm',
         role: ['admissions_coordinator']
       },
+      {
+        id: 'coord-mod-transport-tasks',
+        title: 'Transport & Fleet Operations Desk',
+        subtitle: 'Fleet tasks, SLA escalations & fuel/maintenance claims',
+        category: 'navigation',
+        icon: 'layers',
+        href: '/transport_coordinator',
+        tab: 'tasks',
+        role: ['transport_coordinator']
+      },
+      {
+        id: 'coord-mod-transport-radar',
+        title: 'Live Fleet Radar & Route Status',
+        subtitle: 'Active bus routes, vehicle status & student ridership',
+        category: 'navigation',
+        icon: 'activity',
+        href: '/transport_coordinator',
+        tab: 'fleet_radar',
+        role: ['transport_coordinator']
+      },
+      {
+        id: 'coord-mod-transport-rto',
+        title: 'RTO Compliance & Driver Roster',
+        subtitle: 'Fitness certificates, insurance renewals & driver directory',
+        category: 'navigation',
+        icon: 'shield',
+        href: '/transport_coordinator',
+        tab: 'rto_compliance',
+        role: ['transport_coordinator']
+      },
+      {
+        id: 'coord-mod-inventory-store',
+        title: 'Inventory & Lab Store Ledger',
+        subtitle: 'Lab reagents, stock levels, reorder alerts & adjustments',
+        category: 'navigation',
+        icon: 'layers',
+        href: '/inventory_coordinator',
+        tab: 'lab_store',
+        role: ['inventory_coordinator']
+      },
+      {
+        id: 'coord-mod-inventory-custody',
+        title: 'Asset Custody & Loan Register',
+        subtitle: 'Staff/student hardware check-out, returns & exit clearance',
+        category: 'navigation',
+        icon: 'check',
+        href: '/inventory_coordinator',
+        tab: 'custody',
+        role: ['inventory_coordinator']
+      },
+      {
+        id: 'coord-mod-inventory-po',
+        title: 'Vendor Purchase Orders & GRN',
+        subtitle: 'Requisitions, goods receipt verification & stock intake',
+        category: 'navigation',
+        icon: 'receipt',
+        href: '/inventory_coordinator',
+        tab: 'vendor_orders',
+        role: ['inventory_coordinator']
+      },
+      {
+        id: 'admin-mod-transport-oversight',
+        title: 'Transport Fleet Oversight (Admin)',
+        subtitle: 'Route ridership, RTO compliance alerts & fleet claims summary',
+        category: 'navigation',
+        icon: 'activity',
+        href: '/admin',
+        tab: 'transport_oversight',
+        role: ['admin', 'super_admin']
+      },
+      {
+        id: 'admin-mod-inventory-oversight',
+        title: 'Inventory & Purchase Requirements (Admin)',
+        subtitle: 'Items with students/staff, reorder alerts & pending POs',
+        category: 'navigation',
+        icon: 'layers',
+        href: '/admin',
+        tab: 'inventory_oversight',
+        role: ['admin', 'super_admin']
+      },
+      {
+        id: 'admin-mod-campus-oversight',
+        title: 'Library & Visitor Oversight (Admin)',
+        subtitle: 'Book loans & campus visitor gate-passes summary',
+        category: 'navigation',
+        icon: 'book',
+        href: '/admin',
+        tab: 'campus_oversight',
+        role: ['admin', 'super_admin']
+      },
 
       // ========================================================
       // 6. GLOBAL UTILITY ACTIONS (ACCESSIBLE TO ALL)
@@ -1065,7 +1159,7 @@ export function CommandPalette({ isOpen, onClose, currentRole = 'admin' }: Comma
         action: () => toggleTheme(),
         badge: 'Theme',
         badgeColor: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
-        role: ['student', 'teacher', 'parent', 'admin', 'super_admin', 'exam_coordinator', 'admissions_coordinator', 'academic_coordinator', 'accounts_coordinator']
+        role: ['student', 'teacher', 'parent', 'admin', 'super_admin', 'exam_coordinator', 'admissions_coordinator', 'academic_coordinator', 'accounts_coordinator', 'transport_coordinator', 'inventory_coordinator']
       }
     ];
   }, [theme, toggleTheme]);

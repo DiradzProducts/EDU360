@@ -1,8 +1,8 @@
 # EDU360 Master System Architecture & Role-Wise Workflow Specification
 **Enterprise Cloud-Native Institutional Management, WebRTC Live Education & Unified SIS Ecosystem**  
-**Document Classification:** Production Architectural Baseline (v11.0 — Hardened RBAC, Unified Fee/Milestone Sync, Clock-Aware Aging & E2E Verified Cross-Role Ecosystem)  
+**Document Classification:** Production Architectural Baseline (v12.0 — Hybrid Campus Model, Cross-Role Escalation & Directive Bus, Expanded Operations Desks, and Role Complexity Reduction)  
 **Authors:** Principal Software Architect (`/Software Architect`), Backend Architect (`/Backend Architect`), Database Optimizer (`/Database Optimizer`), Frontend Developer (`/Frontend Developer`), Codebase Archaeologist (`/Codebase Archaeologist`), Codebase Onboarding Engineer (`/Codebase Onboarding Engineer`)  
-**Scope:** The 8 Canonical Roles (plus `/junior` K–5 middleware passthrough) + Administrative Override Governance Engine + Cross-Role Real-Time Synchronization Bus
+**Scope:** The 8 Canonical Roles + Hybrid Campus Operations Desks (`/operation_coordinator`, `/campus_ops`, `/transport_coordinator`, `/inventory_coordinator`, `/junior` K–5 passthrough) + Administrative Override & Escalation Governance Engine + Cross-Role Real-Time Synchronization Bus
 
 ---
 
@@ -23,10 +23,15 @@ graph TD
         UI_TEACH["Teacher SpeedGrader Studio<br/><code>/teacher</code> (Split-Pane Web)"]
         UI_STUD["Secondary Student Cockpit<br/><code>/student</code> (Web / Tablet PWA)"]
         UI_PAR["Parent Mobile Portal<br/><code>/parent</code> (Mobile-First / PWA)"]
+        UI_OPS["Operation Coordinator Portal<br/><code>/operation_coordinator</code> (Library, Gate Pass, Tasks)"]
+        UI_CAMPUS["Shared Campus Ops Desk<br/><code>/campus_ops</code> (Multi-Role Hybrid Desk)"]
+        UI_TRANS["Transport Coordinator Portal<br/><code>/transport_coordinator</code>"]
+        UI_INV["Inventory & Store Portal<br/><code>/inventory_coordinator</code>"]
     end
 
     subgraph CrossCuttingEdge ["Cross-Cutting Reactive Edge Services"]
         NOTIF_BELL["Unified In-App Notification Center<br/>(Live Audio Chime, Unread Badges & Action Deep-Links)"]
+        ESCALATION_BUS["Bi-Directional Escalation & Directive Bus<br/>(EscalateToAdminButton ⇄ AssignedDirectivesPanel)"]
         DYNAMIC_CLOCK["Dynamic ClockProvider Reactive Hook<br/>(30-Second Timetable & Exam Lifecycle Ticker)"]
         FEE_SYNC_BUS["Reactive Client-Side Fee Ledger Sync (fee-ledger.ts)<br/>(Immediate Tri-Portal Sync: Accounts, Admin & Parent)"]
         HW_FANOUT["Tri-Directional Homework Notification Fan-Out Bus<br/>(Teacher Assign ➔ Student Workspace + Parent Evening Slider)"]
@@ -91,6 +96,10 @@ graph TD
 8. **Tri-Directional Homework Notification Fan-Out**: Creating homework (`POST /api/teacher/homework`) automatically dispatches dual asynchronous notifications: one to the student cohort (with action deep-links to submission canvases) and one to parents (for evening oversight in the "Tonight Verification Tasks" slider).
 9. **Parent-Teacher Medical Closed-Loop**: Parents can attach medical doctor prescriptions (Base64 DataURL slips) to leave applications (`LeaveRequestCreate` accepts optional `student_name`/`parent_name`). Homeroom faculty can inspect and print the prescription via the Leave Receipt Viewer Modal, and approving the leave instantly marks the student's status on the live register as `Excused Leave` (`is_on_leave = True`).
 10. **Environment-Controlled Strict Auth & Fail-Fast API Client**: Setting `EDU360_STRICT_AUTH=true` disables `X-User-Role`/`X-User-Id` header and cookie fallbacks in `rbac.py` (enforcing Bearer JWTs signed with `JWT_SECRET_KEY`), while `EDU360_DEV_DEMO_LOGIN=false` disables universal demo passwords in `security.py`. Frontend `api.ts` propagates HTTP `400+` errors instead of silently swallowing them into mock fallbacks, and `middleware.ts` validates portal slugs (`^[a-z0-9_]+$`) to prevent open redirects while allowing `student` sessions onto `/junior`.
+11. **Hybrid Campus Module Governance (`SchoolModuleConfig`)**: Institutional modules (Library, Visitor Gate Pass, Campus Ops Tasks) are dynamically toggleable via `GET /api/admin/modules`, `PATCH /api/admin/modules/{module_key}`, and `GET/PUT /api/campus/ops-config`, allowing seamless switching between pure-online and hybrid physical-campus operation.
+12. **Bi-Directional Escalation & Directive Loop**: Operational desks escalate blockers directly to the Principal's Triage Inbox via `POST /api/admin/escalations` (`EscalateToAdminButton`), while the Principal delegates triage alerts back to any coordinator/teacher as tracked `AdminTask` directives via `POST /api/admin/triage/{alert_id}/assign-task` (`AssignedDirectivesPanel`).
+13. **Class-Teacher vs. Subject-Teacher Role Scoping**: `TeacherClassAssignment` (`teacher_class_assignments`) and `GET /api/teacher/me/scope` decouple homeroom authority (`is_class_teacher = True`) from subject-only teaching assignments, reducing portal cognitive load.
+14. **Shared UI Modularity & Self-Service Credentials**: Cross-portal workflows (Bulk CSV Import via `BulkCsvModal`, `StudyMaterialsVault`, `AcademicCalendarView`, and `Navbar` self-service `POST /api/auth/change-password`) are unified into shared components rather than duplicated per portal.
 
 ---
 
@@ -150,6 +159,7 @@ graph TD
   9. **Prescription Slip Verification**: Teachers can view parent-uploaded medical certificates directly inside the Leave Receipt Viewer Modal before approving medical leave.
   10. **Proctoring Liveness Guard**: Proctoring malpractice warnings only fire when an exam is actively commenced (`localStorage.getItem('edu360_exam_commenced') === 'true'`).
   11. **Endpoint RBAC & Identity Resolution**: Teacher operational endpoints (`/submissions/{id}/grade`, `/focus-table/{id}`, `/leave-requests/{id}/review`, `/parent-context/{id}`, `/students`) enforce `_TEACHER_ONLY_DEPS`. Staff leave applications (`POST /api/teacher/apply-permission`) resolve `staff_id` dynamically from `resolve_caller_identity` rather than a hardcoded fallback. Frontend CSV bulk import handles quoted fields and column alignment cleanly, and list renders use composite keys to avoid React key collisions.
+  12. **Class-Teacher vs. Subject-Teacher Scoping & Remedial Controls**: `GET /api/teacher/me/scope` queries `TeacherClassAssignment` (`teacher_class_assignments`) to distinguish homeroom (`is_class_teacher = True`) vs. subject-teacher scope. Teachers can trigger missing-homework nudges (`POST /api/teacher/homework/remind-missing`), manage remedial pacing (`POST /api/remedial/{student_id}/excuse`, `/escalate`, `/resume`), access `StudyMaterialsVault` and `AcademicCalendarView`, and escalate blockers via `EscalateToAdminButton`.
 
 #### 2. Architecture Diagram
 
@@ -272,6 +282,7 @@ sequenceDiagram
   3. Student timetable periods dynamically reflect emergency proxy teachers (`Proxy: [Substitute Name]`).
   4. Concluded or dismissed exam sessions persist dismissal across browser tabs using `sessionStorage` (`edu360_exam_dismissed_active`).
   5. Any enrolled student (including new admissions) dynamically clocks LiveKit attendance under the 10-minute rule (+5.5m Present, +14.5m Late).
+  6. **Unified Day Timetable, Materials & Local Proctoring Assets**: Students consume `GET /api/student/day-timetable`, `GET /api/student/materials` (via `StudyMaterialsVault`), and `AcademicCalendarView`. Client-side exam proctoring uses local MediaPipe assets under `frontend/public/mediapipe/`.
 
 #### 2. Architecture Diagram
 
@@ -450,6 +461,7 @@ sequenceDiagram
   5. **Four-Eye Maker-Checker Payroll Authorization**: Monthly staff salary disbursements require mandatory executive sign-off (`POST /api/finance/payroll/batches/{id}/authorize`) before corporate wire execution.
   6. **Dynamic Financial Exam Clearance & Counter Settlement**: Principal can override fee defaulter exam blocks (`POST /api/finance/defaulters/{id}/exam-clearance`), or record counter payments (`POST /api/admin/fee-defaulters/{id}/pay`), which caps overpayment (HTTP `400`), sets `exam_clearance = True` and `days_overdue = 0` on full settlement, and synchronizes the matching `FeeMilestone`.
   7. **Targeted SIS Remarks**: Principal observations (`handleAddAdminRemark`) bind to the selected SIS student and dispatch a `STUDENT_REMARK` notification directly to the Parent portal.
+  8. **Hybrid Module Toggles, Escalations & Grading Policies**: Principal governs `SchoolModuleConfig` (`GET /api/admin/modules`, `PATCH /api/admin/modules/{module_key}`), resolves incoming `EscalateToAdminButton` alerts (`POST /api/admin/escalations`), delegates triage alerts as tracked tasks (`POST /api/admin/triage/{alert_id}/assign-task`), configures `GradingModerationPolicy` (`GET/PUT /api/admin/grading-policies`), approves procurement (`POST /api/admin/purchase-orders/{po_id}/admin-decision`), executes bulk student/route onboarding (`BulkCsvModal`), and resets user passwords (`POST /api/auth/admin-reset-password`).
 
 #### 2. Architecture Diagram
 
@@ -535,6 +547,7 @@ sequenceDiagram
   4. Concluding an exam session (`/conclude`) marks it permanently `CONCLUDED`, recording the invigilator and stopping student alerts.
   5. Report card publishing gates against financial fee holds: students on fee hold have marks memos redacted (`overall_grade = 'WITHHELD'`, `grades_grid = {}`).
   6. **Grading Bounds & Strict Paper Lookup**: Exam grading (`grade_exam_submission`) validates `exam.total_marks > 0` and `0 <= marks_obtained <= exam.total_marks` (HTTP `400`). Question paper detail and docket download endpoints return HTTP `404` when `paper_id` is not found (eliminating silent first-row fallbacks).
+  7. **Portion Lock, Policy-Guarded Moderation & Proctor Analysis**: `ExamSchedule` tracks `portion_locked` and `locked_portion_summary`. Marks moderation (`GET /api/exams/{exam_id}/moderation-analytics`, `POST /api/exams/{exam_id}/apply-moderation`) enforces `GradingModerationPolicy` thresholds (`raw_marks`, `moderation_delta`, `grace_marks`, `moderation_reason` on `ExamSubmission`). Students/proctors log malpractice explanations (`POST /api/exams/candidates/{id}/explain`) feeding `GET /api/exams/students/{id}/proctor-analysis-sheet`.
 
 #### 2. Architecture Diagram
 
@@ -613,6 +626,7 @@ sequenceDiagram
   3. Bank reconciliation of online payments (`/reconcile` & batch reconciliation via `_apply_reconciliation_to_defaulter()`) uses `SELECT ... FOR UPDATE` with class-name preference to deduct defaulter balances, clear exam holds (`exam_clearance = True`, `days_overdue = 0`), and dispatch a `BATCH_RECONCILE` notification.
   4. Maker in the Four-Eye payroll cycle, computing LOP deductions using `%B %Y` ISO date parsing (`from_date`) with string-match fallback.
   5. **Reactive UI Precision**: Accounts dashboard inflow, payroll, and vendor progress bars scale dynamically against the maximum metric value, and payment transactions initialize lazily from API state rather than eager local cache seeding.
+  6. **Post-Dated Cheques (PDC), Tally XML & PO Issuance**: Accounts manages `PostDatedCheque` lifecycles (`GET/POST /api/finance/pdc`, `/clear`, `/bounce` with `bounce_fine`), exports statutory ledgers via `GET /api/finance/export/tally-xml`, and issues approved Purchase Orders (`POST /api/admin/purchase-orders/{po_id}/issue`).
 
 #### 2. Architecture Diagram
 
@@ -763,6 +777,7 @@ sequenceDiagram
   1. Period substitutions filter faculty based on on-campus presence (`staff_attendance_daily`), zero teaching period clashes, and daily workload caps.
   2. Assigning an emergency substitute (`inject_substitution_period`) targets strictly the chosen substitute teacher's schedule (`activity_type = 'SUBSTITUTION_COVER'`), leaving uninvolved faculty schedules untouched.
   3. Coordinates syllabus completion cut-offs with the Exam Coordinator via `ExamSyncRequest` in `academic.py`.
+  4. **Master Timetable Builder & Study Materials Vault**: Manages master timetable slots with automated clash detection (`GET /api/academic/timetable`, `POST /slots`, `POST /publish`, `DELETE /slots/{id}` via `TimetableBuilder`) and verifies/broadcasts curriculum resources (`GET/POST /api/academic/materials`, `POST /materials/{id}/verify` via `StudyMaterialsVault`).
 
 #### 2. Architecture Diagram
 
@@ -817,6 +832,35 @@ sequenceDiagram
     API->>Student: Timetable reflects: "Period 2 Mathematics [Proxy: Mr. Deepak Rao]"
     API-->>AcadCoord: 200 OK (Proxy Assigned)
 ```
+
+---
+
+### Roles 9–11: Hybrid Campus & Operations Desks
+
+#### Role 9: Operation Coordinator (`/operation_coordinator`) & Shared Campus Desk (`/campus_ops`)
+* **Bounded Context:** *Hybrid Physical-Campus Operations (Library, Gate Security & Ops Tasks)*
+* **Core Invariants & Endpoints:**
+  1. Controlled by `SchoolModuleConfig` (`GET/PUT /api/campus/ops-config`, `GET/PATCH /api/admin/modules/{module_key}`), enabling or disabling `library`, `gatepass`, and `tasks` tabs dynamically per school model.
+  2. **Library Circulation** (`LibraryBook`, `LibraryLoan`): Book catalog + bulk CSV import (`/api/campus/library/books/bulk`), student/staff loan issuance (`/api/campus/library/issue`), and returns (`/loans/{id}/return`) updating `available_copies` transactionally.
+  3. **Visitor & Early-Pickup Gate Pass** (`VisitorGatePass`): Check-in (`/api/campus/visitors/check-in`) and check-out (`/visitors/{id}/check-out`) with badge tracking.
+  4. **Shared Campus Access**: `/campus_ops` is accessible in `middleware.ts` to `admin`, `super_admin`, `academic_coordinator`, `inventory_coordinator`, and `teacher` roles.
+  5. **Archaeology Note**: `backend/main.py` actively registers `campus.router`; `backend/app/routers/campus_ops.py` contains overlapping `/api/campus/*` routes and should be consolidated/retired in a future cleanup.
+
+#### Role 10: Transport Coordinator (`/transport_coordinator`)
+* **Bounded Context:** *Fleet Safety, Route Allocation & Statutory Driver Compliance*
+* **Core Invariants & Endpoints:**
+  1. Backed by [transport.py](file:///e:/Diradz/EDU360/backend/app/routers/transport.py) (`router` + `shared_router`) and modular UI `TransportOpsExtensions` + `BulkCsvModal`.
+  2. **Fleet & Route Telemetry (`BusRoute`)**: Tracks `route_name`, `capacity`, `speed_kmh`, `rto_fitness_days`, `insurance_expiry`, `vehicle_status`, and `monthly_fee`, plus bulk route onboarding (`POST /api/admin/onboarding/routes/bulk`).
+  3. **Driver & Attendant Compliance (`TransportDriver`)**: Enforces PSV badge (`psv_badge_no`), Police Clearance Certificate (`pcc_ref_no`, `pcc_expiry`), medical fitness, ID proofs, document URLs, and `attendant_verified`.
+  4. **Route Change Requests**: Students/Parents submit change requests (`POST /api/transport/change-requests`), reviewed by Transport/Admin.
+
+#### Role 11: Inventory & Store Coordinator (`/inventory_coordinator`)
+* **Bounded Context:** *Institutional Stock, Student Kit Billing, Vendor Procurement & Faculty Equipment*
+* **Core Invariants & Endpoints:**
+  1. Backed by [inventory.py](file:///e:/Diradz/EDU360/backend/app/routers/inventory.py) (`router`, `shared_router`, `kit_read_router`) and `InventoryStoreExtensions` + `TeacherEquipmentRequestsQueue`.
+  2. **Stock & Reorder Governance**: Tracks `buffer_set_by`, `/low-stock` alerts, `PATCH /items/{item_id}/reorder-level`, and `POST /items/bulk`.
+  3. **Student Kit Issuance (`StudentKitIssue`)**: Issues uniforms, book kits, and stationery (`/kit-issues`) with billing modes (`Included in Fee`, `Add to Student Fee Ledger`, `Paid at Counter`).
+  4. **Store Expenditures, Vendors & Teacher Requests**: Manages `StoreVendor`, `StoreExpenditure` (requiring Admin approval), and `TeacherEquipmentRequest` (`Pending Store Review` ➔ `Issued to Teacher` or `Escalated to Admin`).
 
 ---
 
@@ -896,7 +940,7 @@ stateDiagram-v2
 
 ---
 
-## 5. Architectural Decision Records (ADRs 001 – 017)
+## 5. Architectural Decision Records (ADRs 001 – 020)
 
 ### ADR-001: Hierarchical Administrative Override Engine
 * **Status:** Accepted | **Scope:** Cross-Role Governance
@@ -980,22 +1024,41 @@ stateDiagram-v2
 * **Decision:** Extract `_sync_defaulters_aging()` using `ClockProvider.get_current_date()` and validate `POST /api/system/clock` ISO payloads. Enforce `Student.status != 'Withdrawn'` in both live class join (`HTTP 400`) and period roll call (`mark_period_attendance`), while allowing `inventory.py` clearance checks to resolve archived `ExitClearance` records.
 * **Consequences:** Deterministic time simulation across all financial and academic workflows with zero phantom attendance for withdrawn students.
 
+### ADR-018: Hybrid Campus Module Governance & Expanded Operations Desks
+* **Status:** Accepted | **Scope:** Admin, Operation Coordinator, Transport & Inventory
+* **Context:** Schools adopting EDU360 operate across a spectrum from pure-online to full physical campuses; hardcoding physical modules bloated online portals while omitting dedicated transport, store, and library workflows.
+* **Decision:** Introduce `SchoolModuleConfig` (`school_module_configs`) and `campus.py` (`/api/campus/ops-config`), add `operation_coordinator` (`/operation_coordinator`) and shared `/campus_ops`, and back `/transport_coordinator` and `/inventory_coordinator` with dedicated routers (`transport.py`, `inventory.py`) and relational tables (`LibraryBook`, `LibraryLoan`, `VisitorGatePass`, `StudentKitIssue`, `StoreExpenditure`, `StoreVendor`, `TeacherEquipmentRequest`).
+* **Consequences:** Institutions toggle physical-campus features without code changes while maintaining clean bounded contexts.
+
+### ADR-019: Bi-Directional Cross-Role Escalation & Admin Directive Loop
+* **Status:** Accepted | **Scope:** All Coordinator/Teacher Portals & Principal Cockpit
+* **Context:** Frontline coordinators lacked a standardized path to escalate blockers to the Principal, and Principal triage alerts lacked structured delegation back to owning desks.
+* **Decision:** Extend `TriageAlert` with `assigned_task_id`, `assigned_to_role`, `assigned_instruction`, `source_role`, `escalation_type`, and `entity_ref`. Expose `POST /api/admin/escalations` and `POST /api/admin/triage/{alert_id}/assign-task` paired with shared UI components `EscalateToAdminButton` and `AssignedDirectivesPanel`.
+* **Consequences:** Every operational exception has an auditable, closed-loop escalation and delegation lifecycle.
+
+### ADR-020: Role Complexity Reduction via Teacher Scoping & Shared UI Components
+* **Status:** Accepted | **Scope:** Teacher, Academic, Student & Cross-Portal Frontend
+* **Context:** Monolithic portal pages duplicated CSV importers, calendars, and study material views, and treated homeroom and subject teachers identically.
+* **Decision:** Introduce `TeacherClassAssignment` (`GET /api/teacher/me/scope`) to separate Class Teacher vs. Subject Teacher permissions, and extract shared components (`BulkCsvModal`, `StudyMaterialsVault`, `AcademicCalendarView`, `TimetableBuilder`, `InventoryStoreExtensions`, `TransportOpsExtensions`, plus `Navbar` password change).
+* **Consequences:** Reduces per-portal UI duplication and limits teacher cognitive load to their exact classroom scope.
+
 ---
 
 ## 6. Verification, Environment Config & Port Access Matrix
 
 ### 6.1 Required Environment Variables (Onboarding & Deployment)
-| Variable | Default | Purpose |
+| Variable | Default (`.env.example` / Code) | Purpose |
 | :--- | :--- | :--- |
 | `JWT_SECRET_KEY` | `edu360-jwt-secret-key-change-in-production-2026` | HMAC-SHA256 signing key for Bearer access tokens (`security.py`) |
-| `EDU360_STRICT_AUTH` | `false` | When `true`, disables `X-User-Role`/`X-User-Id` header and cookie auth fallbacks (`rbac.py`) |
+| `EDU360_STRICT_AUTH` | `true` in `.env.example` (`false` fallback in `rbac.py`) | When `true`, disables `X-User-Role`/`X-User-Id` header and cookie auth fallbacks (`rbac.py`) |
 | `EDU360_DEV_DEMO_LOGIN` | `true` | When `false`, disables universal demo password acceptance (`security.py`) |
 
-### 6.2 Automated Playwright E2E Verification Suites
+### 6.2 Automated Backend & Playwright E2E Verification Suites
+* `backend/tests/test_api_smoke.py` — Backend FastAPI endpoint & RBAC smoke suite (`cd backend && pytest`).
 * `frontend/tests/e2e/smoke.spec.ts` — Core portal boot, SSR hydration, and navigation smoke checks.
-* `frontend/tests/e2e/role-workflows.spec.ts` — End-to-end cross-role workflow assertions across all 8 canonical portals.
+* `frontend/tests/e2e/role-workflows.spec.ts` — End-to-end cross-role workflow assertions across canonical portals.
 * `frontend/tests/e2e/stage3-workflows.spec.ts` — Stage 3 governance, financial settlement, and proctoring lifecycle checks.
-* Setup command: `cd frontend && npx playwright install && npx playwright test`
+* Frontend setup command: `cd frontend && npx playwright install && npx playwright test`
 
 | Role | Portal Route | Primary Test Procedure | Expected System Outcome |
 | :--- | :--- | :--- | :--- |

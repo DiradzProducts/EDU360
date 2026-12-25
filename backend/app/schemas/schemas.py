@@ -132,6 +132,12 @@ class TriageActionRequest(BaseModel):
 
 class TriageAlertResponse(TriageAlertBase):
     id: int
+    assigned_task_id: Optional[int] = None
+    assigned_to_role: Optional[str] = None
+    assigned_instruction: Optional[str] = None
+    source_role: Optional[str] = None
+    escalation_type: Optional[str] = None
+    entity_ref: Optional[str] = None
     created_at: Optional[datetime.datetime] = None
     class Config:
         from_attributes = True
@@ -680,6 +686,7 @@ class FeeMilestoneResponse(BaseModel):
     receipt_no: Optional[str] = None
     paid_at: Optional[str] = None
     payment_method: Optional[str] = None
+    reconciled: bool = True
     class Config:
         from_attributes = True
 
@@ -694,6 +701,74 @@ class BusRouteResponse(BaseModel):
     current_stop_idx: int
     live_status: str
     eta_mins: int
+    class Config:
+        from_attributes = True
+
+class TransportRouteCreate(BaseModel):
+    route_number: str
+    route_name: str = "Campus Shuttle"
+    driver_name: str
+    driver_phone: str
+    vehicle_no: str
+    stops_json: str = "[]"
+    capacity: int = 50
+    speed_kmh: int = 35
+    rto_fitness_days: int = 120
+    insurance_expiry: Optional[str] = None
+    vehicle_status: str = "On Route"
+    live_status: str = "On Route - Moving smoothly"
+    eta_mins: int = 10
+    monthly_fee: float = 2500.0
+
+class TransportRouteUpdate(BaseModel):
+    route_number: Optional[str] = None
+    route_name: Optional[str] = None
+    driver_name: Optional[str] = None
+    driver_phone: Optional[str] = None
+    vehicle_no: Optional[str] = None
+    stops_json: Optional[str] = None
+    capacity: Optional[int] = None
+    speed_kmh: Optional[int] = None
+    rto_fitness_days: Optional[int] = None
+    insurance_expiry: Optional[str] = None
+    vehicle_status: Optional[str] = None
+    live_status: Optional[str] = None
+    eta_mins: Optional[int] = None
+
+class TransportRouteResponse(BaseModel):
+    id: int
+    route_number: str
+    route_name: str
+    driver_name: str
+    driver_phone: str
+    vehicle_no: str
+    stops_json: str
+    current_stop_idx: int
+    live_status: str
+    eta_mins: int
+    capacity: int
+    speed_kmh: int
+    rto_fitness_days: int
+    insurance_expiry: Optional[str] = None
+    vehicle_status: str
+    monthly_fee: float = 2500.0
+    assigned_students_count: int = 0
+    class Config:
+        from_attributes = True
+
+class TransportStudentAssignRequest(BaseModel):
+    student_id: int
+    route_id: Optional[int] = None
+    attach_transport_fee: bool = False
+
+class TransportStudentSummary(BaseModel):
+    id: int
+    name: str
+    class_name: str
+    section: str
+    roll_no: Optional[str] = None
+    bus_route_id: Optional[int] = None
+    route_label: Optional[str] = None
     class Config:
         from_attributes = True
 
@@ -1540,6 +1615,7 @@ class InventoryItemCreate(InventoryItemBase):
 
 class InventoryItemResponse(InventoryItemBase):
     id: int
+    buffer_set_by: Optional[str] = "Store Lead"
     created_at: datetime.datetime
 
     class Config:

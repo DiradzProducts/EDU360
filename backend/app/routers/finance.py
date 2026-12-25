@@ -811,6 +811,26 @@ async def reconcile_transaction(
 
     await db.commit()
     await db.refresh(tx)
+
+    try:
+        st_res = await db.execute(select(Student).where(Student.name == tx.student_name)) if tx.student_name else None
+        st_obj = st_res.scalars().first() if st_res else None
+        await create_system_notification(
+            db=db,
+            recipient_user_id=st_obj.parent_user_id if st_obj and st_obj.parent_user_id else None,
+            recipient_role="parent",
+            sender_name=reconciled_by,
+            sender_role="accounts_coordinator",
+            title=f"Fee Receipt Verified & Ready: {tx.milestone_title}",
+            message=f"Online payment ₹{float(tx.amount):,.2f} (UTR: {tx.utr_number}) reconciled. You can now download your official receipt.",
+            notification_type="FEE_RECEIPT_VERIFIED",
+            priority="HIGH",
+            action_url="/parent?tab=fees",
+            metadata_dict={"student_id": st_obj.id if st_obj else None, "utr": tx.utr_number},
+        )
+    except Exception:
+        pass
+
     return tx
 
 
@@ -2050,6 +2070,118 @@ async def create_purchase_order(
     return po
 
 
+@router.post("/requirements/request", response_model=PurchaseOrderResponse, status_code=201)
+async def submit_department_requirement(
+    payload: dict,
+    db: AsyncSession = Depends(get_db),
+):
+    """Unified Coordinator Requirement Request (Library, Inventory, Transport) -> Admin Approval."""
+    department = str(payload.get("department", "General")).strip()
+    item_name = str(payload.get("item_name", "")).strip()
+    vendor_name = str(payload.get("vendor_name", "Approved Campus Vendor")).strip()
+    quantity = int(payload.get("quantity") or 1)
+    unit_price = float(payload.get("unit_price") or 0.0)
+    total_amount = float(payload.get("total_amount") or (quantity * unit_price))
+    if not item_name or total_amount <= 0:
+        raise HTTPException(status_code=400, detail="item_name and positive total_amount/unit_price are required.")
+
+    cnt_res = await db.execute(select(PurchaseOrder))
+    po_no = f"REQ-{datetime.datetime.utcnow().year}-{len(cnt_res.scalars().all()) + 101}"
+    items_data = [{
+        "item_name": item_name,
+        "quantity": quantity,
+        "unit_price": unit_price or (total_amount / max(1, quantity)),
+        "total": total_amount,
+        "book_id": payload.get("book_id"),
+        "item_id": payload.get("item_id"),
+    }]
+    po = PurchaseOrder(
+        po_number=po_no,
+        department=department,
+        vendor_name=vendor_name,
+        items_json=json.dumps(items_data),
+        total_amount=total_amount,
+        expected_delivery_date=str(payload.get("expected_delivery_date", "Within 7 Working Days")),
+        status="Pending Admin Approval",
+        notes=str(payload.get("notes", f"{department} requirement: {item_name} (Qty: {quantity})")).strip(),
+    )
+    db.add(po)
+    try:
+        await create_system_notification(
+            db=db,
+            sender_name=f"{department} Coordinator",
+            sender_role="inventory_coordinator",
+            recipient_role="admin",
+            title=f"New {department} Requirement: {po_no}",
+            message=f"{department} requested {quantity}x {item_name} (Est. ₹{total_amount:,.2f}). Pending Principal approval.",
+            notification_type="PO_APPROVAL_REQUIRED",
+            priority="HIGH",
+            action_url="/admin?tab=inventory_oversight",
+        )
+    except Exception:
+        pass
+    await db.commit()
+    await db.refresh(po)
+    return po
+
+
+@router.post("/purchase-orders/{po_id}/admin-decision", response_model=PurchaseOrderResponse, dependencies=[Depends(require_role(["admin", "super_admin"]))])
+async def admin_decide_purchase_order(
+    po_id: int,
+    payload: dict,
+    db: AsyncSession = Depends(get_db),
+):
+    """Principal/Admin approves or rejects a coordinator purchase requirement and forwards to Accounts."""
+    res = await db.execute(select(PurchaseOrder).where(PurchaseOrder.id == po_id))
+    po = res.scalars().first()
+    if not po:
+        raise HTTPException(status_code=404, detail="Purchase requirement not found.")
+
+    decision = str(payload.get("decision", "approve")).lower().strip()
+    remark = str(payload.get("notes", "")).strip()
+    if decision == "approve":
+        po.status = "Admin Approved"
+        if remark:
+            po.notes = f"{po.notes or ''} | Admin Approved: {remark}".strip(" |")
+        try:
+            await create_system_notification(
+                db=db,
+                sender_name="Principal / Admin Office",
+                sender_role="admin",
+                recipient_role="accounts_coordinator",
+                title=f"Approved for PO & Expense: {po.po_number}",
+                message=f"Admin approved {po.department} requirement {po.po_number} (₹{po.total_amount:,.2f}) for {po.vendor_name}. Ready to issue PO.",
+                notification_type="PO_ADMIN_APPROVED",
+                priority="HIGH",
+                action_url="/accounts_coordinator?tab=vendor_invoices",
+            )
+        except Exception:
+            pass
+    else:
+        po.status = "Rejected"
+        po.notes = f"{po.notes or ''} | Admin Rejected: {remark or 'Budget hold'}".strip(" |")
+
+    await db.commit()
+    await db.refresh(po)
+    return po
+
+
+@router.post("/purchase-orders/{po_id}/issue", response_model=PurchaseOrderResponse, dependencies=[Depends(require_role(["accounts_coordinator", "admin", "super_admin"]))])
+async def accounts_issue_purchase_order(
+    po_id: int,
+    db: AsyncSession = Depends(get_db),
+):
+    """Accounts Coordinator issues an Admin-Approved requirement as an official PO to vendor."""
+    res = await db.execute(select(PurchaseOrder).where(PurchaseOrder.id == po_id))
+    po = res.scalars().first()
+    if not po:
+        raise HTTPException(status_code=404, detail="Purchase order not found.")
+    po.status = "Issued"
+    await db.commit()
+    await db.refresh(po)
+    return po
+
+
 @router.post("/purchase-orders/{po_id}/grn", response_model=PurchaseOrderResponse)
 async def verify_purchase_order_grn(
     po_id: int,
@@ -2069,6 +2201,30 @@ async def verify_purchase_order_grn(
     po.grn_number = req.grn_number
     po.grn_verified_by = req.verified_by
     po.grn_verified_at = datetime.datetime.utcnow()
+
+    # Auto-update InventoryItem or LibraryBook stock if linked in items_json
+    try:
+        import json as _json
+        from app.models.models import InventoryItem, LibraryBook
+        items_list = _json.loads(po.items_json or "[]")
+        if isinstance(items_list, list):
+            for entry in items_list:
+                qty = int(entry.get("quantity") or 0)
+                if qty <= 0:
+                    continue
+                if entry.get("item_id"):
+                    inv_item = await db.get(InventoryItem, int(entry["item_id"]))
+                    if inv_item:
+                        inv_item.total_stock += qty
+                        inv_item.available_stock += qty
+                        inv_item.condition = "Optimal" if inv_item.available_stock > inv_item.reorder_level else "Low Buffer"
+                elif entry.get("book_id"):
+                    lib_book = await db.get(LibraryBook, int(entry["book_id"]))
+                    if lib_book:
+                        lib_book.total_copies += qty
+                        lib_book.available_copies += qty
+    except Exception:
+        pass
 
     # Create linked VendorInvoice in Accounts Payable queue
     inv_no = f"INV-{po.po_number.replace('PO-', '')}"
@@ -2105,6 +2261,118 @@ async def verify_purchase_order_grn(
     return po
 
 
+@router.post("/requirements/request", response_model=PurchaseOrderResponse, status_code=201)
+async def submit_department_requirement(
+    payload: dict,
+    db: AsyncSession = Depends(get_db),
+):
+    """Unified Coordinator Requirement Request (Library, Inventory, Transport) -> Admin Approval."""
+    department = str(payload.get("department", "General")).strip()
+    item_name = str(payload.get("item_name", "")).strip()
+    vendor_name = str(payload.get("vendor_name", "Approved Campus Vendor")).strip()
+    quantity = int(payload.get("quantity") or 1)
+    unit_price = float(payload.get("unit_price") or 0.0)
+    total_amount = float(payload.get("total_amount") or (quantity * unit_price))
+    if not item_name or total_amount <= 0:
+        raise HTTPException(status_code=400, detail="item_name and positive total_amount/unit_price are required.")
+
+    cnt_res = await db.execute(select(PurchaseOrder))
+    po_no = f"REQ-{datetime.datetime.utcnow().year}-{len(cnt_res.scalars().all()) + 101}"
+    items_data = [{
+        "item_name": item_name,
+        "quantity": quantity,
+        "unit_price": unit_price or (total_amount / max(1, quantity)),
+        "total": total_amount,
+        "book_id": payload.get("book_id"),
+        "item_id": payload.get("item_id"),
+    }]
+    po = PurchaseOrder(
+        po_number=po_no,
+        department=department,
+        vendor_name=vendor_name,
+        items_json=json.dumps(items_data),
+        total_amount=total_amount,
+        expected_delivery_date=str(payload.get("expected_delivery_date", "Within 7 Working Days")),
+        status="Pending Admin Approval",
+        notes=str(payload.get("notes", f"{department} requirement: {item_name} (Qty: {quantity})")).strip(),
+    )
+    db.add(po)
+    try:
+        await create_system_notification(
+            db=db,
+            sender_name=f"{department} Coordinator",
+            sender_role="inventory_coordinator",
+            recipient_role="admin",
+            title=f"New {department} Requirement: {po_no}",
+            message=f"{department} requested {quantity}x {item_name} (Est. ₹{total_amount:,.2f}). Pending Principal approval.",
+            notification_type="PO_APPROVAL_REQUIRED",
+            priority="HIGH",
+            action_url="/admin?tab=inventory_oversight",
+        )
+    except Exception:
+        pass
+    await db.commit()
+    await db.refresh(po)
+    return po
+
+
+@router.post("/purchase-orders/{po_id}/admin-decision", response_model=PurchaseOrderResponse, dependencies=[Depends(require_role(["admin", "super_admin"]))])
+async def admin_decide_purchase_order(
+    po_id: int,
+    payload: dict,
+    db: AsyncSession = Depends(get_db),
+):
+    """Principal/Admin approves or rejects a coordinator purchase requirement and forwards to Accounts."""
+    res = await db.execute(select(PurchaseOrder).where(PurchaseOrder.id == po_id))
+    po = res.scalars().first()
+    if not po:
+        raise HTTPException(status_code=404, detail="Purchase requirement not found.")
+
+    decision = str(payload.get("decision", "approve")).lower().strip()
+    remark = str(payload.get("notes", "")).strip()
+    if decision == "approve":
+        po.status = "Admin Approved"
+        if remark:
+            po.notes = f"{po.notes or ''} | Admin Approved: {remark}".strip(" |")
+        try:
+            await create_system_notification(
+                db=db,
+                sender_name="Principal / Admin Office",
+                sender_role="admin",
+                recipient_role="accounts_coordinator",
+                title=f"Approved for PO & Expense: {po.po_number}",
+                message=f"Admin approved {po.department} requirement {po.po_number} (₹{po.total_amount:,.2f}) for {po.vendor_name}. Ready to issue PO.",
+                notification_type="PO_ADMIN_APPROVED",
+                priority="HIGH",
+                action_url="/accounts_coordinator?tab=vendor_invoices",
+            )
+        except Exception:
+            pass
+    else:
+        po.status = "Rejected"
+        po.notes = f"{po.notes or ''} | Admin Rejected: {remark or 'Budget hold'}".strip(" |")
+
+    await db.commit()
+    await db.refresh(po)
+    return po
+
+
+@router.post("/purchase-orders/{po_id}/issue", response_model=PurchaseOrderResponse, dependencies=[Depends(require_role(["accounts_coordinator", "admin", "super_admin"]))])
+async def accounts_issue_purchase_order(
+    po_id: int,
+    db: AsyncSession = Depends(get_db),
+):
+    """Accounts Coordinator issues an Admin-Approved requirement as an official PO to vendor."""
+    res = await db.execute(select(PurchaseOrder).where(PurchaseOrder.id == po_id))
+    po = res.scalars().first()
+    if not po:
+        raise HTTPException(status_code=404, detail="Purchase order not found.")
+    po.status = "Issued"
+    await db.commit()
+    await db.refresh(po)
+    return po
+
+
 # =========================================================================
 # 9. FLEET & FACILITY EXPENSES (TRANSPORT -> ACCOUNTS)
 # =========================================================================
@@ -2128,36 +2396,259 @@ async def log_fleet_expense(
     req: FleetExpenseCreate,
     db: AsyncSession = Depends(get_db)
 ):
-    """Logs a fleet expenditure claim submitted by Transport Coordinator."""
+    """Logs a fleet expenditure claim submitted by Transport Coordinator -> Pending Admin Approval."""
     rec = FleetExpenseRecord(
         vehicle_no=req.vehicle_no,
         bus_route=req.bus_route,
         expense_type=req.expense_type,
         vendor_name=req.vendor_name,
         amount=req.amount,
-        status="Approved for Wire",
+        status="Pending Admin Approval",
         invoice_ref=req.invoice_ref,
         logged_by=req.logged_by or "Mr. Vikram Malhotra (Transport Lead)",
         due_date=req.due_date
     )
     db.add(rec)
 
-    # Notify Accounts Coordinator
+    # Notify Admin for approval (3-tier Maker -> Checker -> Payer)
     await create_system_notification(
         db=db,
         sender_name=req.logged_by or "Transport Coordinator",
         sender_role="transport_coordinator",
-        recipient_role="accounts_coordinator",
-        title=f"Transport Outflow: {req.expense_type}",
-        message=f"Transport claim of ₹{req.amount:,.2f} for {req.vehicle_no} ({req.bus_route}) submitted by Transport Lead.",
-        notification_type="FLEET_EXPENSE",
-        priority="NORMAL",
-        action_url="/accounts_coordinator"
+        recipient_role="admin",
+        title=f"Fleet Expense Approval Needed: {req.vehicle_no} · {req.expense_type}",
+        message=f"Transport claim of ₹{req.amount:,.2f} for {req.vehicle_no} ({req.bus_route}) awaits Admin approval before Accounts settlement.",
+        notification_type="FLEET_EXPENSE_APPROVAL",
+        priority="URGENT",
+        action_url="/admin?tab=transport_oversight",
     )
 
     await db.commit()
     await db.refresh(rec)
     return rec
+
+
+@router.post(
+    "/fleet-expenses/{id}/admin-approve",
+    response_model=FleetExpenseResponse,
+    dependencies=[Depends(require_role(["admin", "principal", "super_admin"]))],
+)
+async def admin_approve_fleet_expense(
+    id: int,
+    approve: bool = True,
+    db: AsyncSession = Depends(get_db),
+):
+    """Admin approves or rejects a Transport fleet expense claim; approved claims notify Accounts Coordinator for settlement."""
+    res = await db.execute(select(FleetExpenseRecord).where(FleetExpenseRecord.id == id))
+    rec = res.scalars().first()
+    if not rec:
+        raise HTTPException(status_code=404, detail="Fleet expense claim not found")
+
+    rec.status = "Approved for Wire" if approve else "Rejected"
+    await db.commit()
+    await db.refresh(rec)
+
+    if approve:
+        await create_system_notification(
+            db=db,
+            sender_name="School Administration",
+            sender_role="admin",
+            recipient_role="accounts_coordinator",
+            title=f"Admin Approved Fleet Claim: {rec.expense_type}",
+            message=f"Approved ₹{rec.amount:,.2f} for {rec.vehicle_no} ({rec.vendor_name}). Ready for settlement.",
+            notification_type="FLEET_EXPENSE",
+            priority="NORMAL",
+            action_url="/accounts_coordinator",
+        )
+    await create_system_notification(
+        db=db,
+        sender_name="School Administration",
+        sender_role="admin",
+        recipient_role="transport_coordinator",
+        title=f"Fleet Claim {('Approved' if approve else 'Rejected')}: {rec.vehicle_no}",
+        message=f"Your claim of ₹{rec.amount:,.2f} ({rec.expense_type}) was {('approved and sent to Accounts' if approve else 'rejected by Admin')}.",
+        notification_type="FLEET_EXPENSE_DECISION",
+        priority="NORMAL",
+        action_url="/transport_coordinator",
+    )
+    return rec
+
+
+# =========================================================================
+# POST-DATED CHEQUES (PDC) & TALLY XML VOUCHER EXPORT (IN-HOME FINANCE)
+# =========================================================================
+
+@router.get("/pdc", dependencies=[Depends(require_role(["accounts_coordinator", "admin", "super_admin"]))])
+async def list_pdc_records(db: AsyncSession = Depends(get_db)):
+    from app.models.models import PostDatedCheque
+    res = await db.execute(select(PostDatedCheque).order_by(PostDatedCheque.id.desc()))
+    items = res.scalars().all()
+    return [
+        {
+            "id": p.id,
+            "student_id": p.student_id,
+            "student_name": p.student_name,
+            "class_name": p.class_name,
+            "cheque_no": p.cheque_no,
+            "bank_name": p.bank_name,
+            "cheque_date": p.cheque_date,
+            "amount": p.amount,
+            "status": p.status,
+            "bounce_reason": p.bounce_reason,
+            "bounce_fine": p.bounce_fine,
+            "receipt_no": p.receipt_no,
+        }
+        for p in items
+    ]
+
+
+@router.post("/pdc", status_code=201, dependencies=[Depends(require_role(["accounts_coordinator", "admin", "super_admin"]))])
+async def register_pdc(payload: dict, db: AsyncSession = Depends(get_db)):
+    from app.models.models import PostDatedCheque
+    cheque_no = str(payload.get("cheque_no", "")).strip()
+    bank_name = str(payload.get("bank_name", "")).strip()
+    student_name = str(payload.get("student_name", "")).strip()
+    amount = float(payload.get("amount") or 0)
+    if not cheque_no or not bank_name or not student_name or amount <= 0:
+        raise HTTPException(status_code=400, detail="student_name, cheque_no, bank_name, and positive amount are required.")
+
+    pdc = PostDatedCheque(
+        student_id=payload.get("student_id"),
+        student_name=student_name,
+        class_name=str(payload.get("class_name", "Class 8-A")).strip(),
+        cheque_no=cheque_no,
+        bank_name=bank_name,
+        cheque_date=str(payload.get("cheque_date", datetime.date.today().isoformat())).strip(),
+        amount=amount,
+        status="Pending",
+    )
+    db.add(pdc)
+    await db.commit()
+    await db.refresh(pdc)
+    return {
+        "id": pdc.id,
+        "student_id": pdc.student_id,
+        "student_name": pdc.student_name,
+        "class_name": pdc.class_name,
+        "cheque_no": pdc.cheque_no,
+        "bank_name": pdc.bank_name,
+        "cheque_date": pdc.cheque_date,
+        "amount": pdc.amount,
+        "status": pdc.status,
+        "bounce_reason": pdc.bounce_reason,
+        "bounce_fine": pdc.bounce_fine,
+        "receipt_no": pdc.receipt_no,
+    }
+
+
+@router.post("/pdc/{pdc_id}/clear", dependencies=[Depends(require_role(["accounts_coordinator", "admin", "super_admin"]))])
+async def clear_pdc(pdc_id: int, db: AsyncSession = Depends(get_db)):
+    from app.models.models import PostDatedCheque
+    res = await db.execute(select(PostDatedCheque).where(PostDatedCheque.id == pdc_id))
+    pdc = res.scalars().first()
+    if not pdc:
+        raise HTTPException(status_code=404, detail="PDC record not found.")
+    if pdc.status == "Cleared":
+        raise HTTPException(status_code=400, detail="PDC is already cleared.")
+
+    receipt_no = f"CHQ-{pdc.cheque_no}-{pdc.id}"
+    pdc.status = "Cleared"
+    pdc.receipt_no = receipt_no
+    pdc.updated_at = datetime.datetime.utcnow()
+
+    db.add(PaymentTransaction(
+        utr_number=receipt_no,
+        student_name=pdc.student_name,
+        class_name=pdc.class_name,
+        parent_name="Cheque / PDC",
+        amount=pdc.amount,
+        payment_method="Cheque",
+        bank_name=pdc.bank_name,
+        milestone_title=f"PDC Clearance ({pdc.cheque_no})",
+        status="Success",
+        reconciled=True,
+        reconciled_at=datetime.datetime.utcnow(),
+    ))
+    await db.commit()
+    await db.refresh(pdc)
+    return {"id": pdc.id, "status": pdc.status, "receipt_no": pdc.receipt_no}
+
+
+@router.post("/pdc/{pdc_id}/bounce", dependencies=[Depends(require_role(["accounts_coordinator", "admin", "super_admin"]))])
+async def bounce_pdc(pdc_id: int, payload: dict, db: AsyncSession = Depends(get_db)):
+    from app.models.models import PostDatedCheque, FeeMilestone
+    res = await db.execute(select(PostDatedCheque).where(PostDatedCheque.id == pdc_id))
+    pdc = res.scalars().first()
+    if not pdc:
+        raise HTTPException(status_code=404, detail="PDC record not found.")
+
+    fine = float(payload.get("bounce_fine") or 500.0)
+    reason = str(payload.get("bounce_reason", "Insufficient Funds / Dishonoured")).strip()
+    pdc.status = "Bounced"
+    pdc.bounce_reason = reason
+    pdc.bounce_fine = fine
+    pdc.updated_at = datetime.datetime.utcnow()
+
+    if pdc.student_id:
+        db.add(FeeMilestone(
+            student_id=pdc.student_id,
+            title=f"Cheque Bounce Fine ({pdc.cheque_no})",
+            amount=fine,
+            due_date="Immediate",
+            status="Pending",
+        ))
+
+    await db.commit()
+    await db.refresh(pdc)
+    return {"id": pdc.id, "status": pdc.status, "bounce_reason": pdc.bounce_reason, "bounce_fine": pdc.bounce_fine}
+
+
+@router.get("/export/tally-xml", dependencies=[Depends(require_role(["accounts_coordinator", "admin", "super_admin"]))])
+async def export_tally_xml(db: AsyncSession = Depends(get_db)):
+    """Generate Tally-compatible XML daybook vouchers from PaymentTransaction and VendorInvoice."""
+    from fastapi.responses import Response
+    from xml.sax.saxutils import escape
+
+    tx_res = await db.execute(select(PaymentTransaction).order_by(PaymentTransaction.id.desc()).limit(200))
+    txs = tx_res.scalars().all()
+    inv_res = await db.execute(select(VendorInvoice).order_by(VendorInvoice.id.desc()).limit(100))
+    invs = inv_res.scalars().all()
+
+    vouchers = []
+    for t in txs:
+        dt = (t.transaction_date or datetime.datetime.utcnow()).strftime("%Y%m%d")
+        vouchers.append(
+            f'<TALLYMESSAGE xmlns:UDF="TallyUDF"><VOUCHER VCHTYPE="Receipt" ACTION="Create">'
+            f'<DATE>{dt}</DATE>'
+            f'<VOUCHERTYPENAME>Receipt</VOUCHERTYPENAME>'
+            f'<NARRATION>{escape(f"{t.student_name} ({t.class_name}) - {t.milestone_title} [{t.utr_number}]")}</NARRATION>'
+            f'<ALLLEDGERENTRIES.LIST><LEDGERNAME>{escape(t.bank_name or t.payment_method)}</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><AMOUNT>-{t.amount:.2f}</AMOUNT></ALLLEDGERENTRIES.LIST>'
+            f'<ALLLEDGERENTRIES.LIST><LEDGERNAME>Student Fee Income</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>{t.amount:.2f}</AMOUNT></ALLLEDGERENTRIES.LIST>'
+            f'</VOUCHER></TALLYMESSAGE>'
+        )
+    for v in invs:
+        vouchers.append(
+            f'<TALLYMESSAGE xmlns:UDF="TallyUDF"><VOUCHER VCHTYPE="Payment" ACTION="Create">'
+            f'<DATE>{datetime.datetime.utcnow().strftime("%Y%m%d")}</DATE>'
+            f'<VOUCHERTYPENAME>Payment</VOUCHERTYPENAME>'
+            f'<NARRATION>{escape(f"Vendor: {v.vendor_name} - {v.invoice_no}")}</NARRATION>'
+            f'<ALLLEDGERENTRIES.LIST><LEDGERNAME>{escape(v.vendor_name)}</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><AMOUNT>-{v.amount:.2f}</AMOUNT></ALLLEDGERENTRIES.LIST>'
+            f'<ALLLEDGERENTRIES.LIST><LEDGERNAME>School Operating Expenses</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>{v.amount:.2f}</AMOUNT></ALLLEDGERENTRIES.LIST>'
+            f'</VOUCHER></TALLYMESSAGE>'
+        )
+
+    xml_body = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>'
+        '<BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>Vouchers</REPORTNAME></REQUESTDESC>'
+        f'<REQUESTDATA>{"".join(vouchers)}</REQUESTDATA>'
+        '</IMPORTDATA></BODY></ENVELOPE>'
+    )
+    return Response(
+        content=xml_body,
+        media_type="application/xml",
+        headers={"Content-Disposition": "attachment; filename=EDU360_Tally_Vouchers.xml"},
+    )
 
 
 @router.post("/fleet-expenses/{id}/settle", response_model=FleetExpenseResponse)
@@ -2178,4 +2669,198 @@ async def settle_fleet_expense(
 
     await db.commit()
     await db.refresh(rec)
+
+    for target_role, url in [("transport_coordinator", "/transport_coordinator"), ("admin", "/admin?tab=transport_oversight")]:
+        try:
+            await create_system_notification(
+                db=db,
+                sender_name="Accounts Coordinator",
+                sender_role="accounts_coordinator",
+                recipient_role=target_role,
+                title=f"Fleet Expense Settled: {rec.vehicle_no} ({rec.expense_type})",
+                message=f"₹{float(rec.amount):,.2f} settled to {rec.vendor_name} (UTR: {req.payment_utr}).",
+                notification_type="FLEET_EXPENSE_SETTLED",
+                priority="HIGH",
+                action_url=url,
+            )
+        except Exception:
+            pass
+
     return rec
+
+
+# =========================================================================
+# POST-DATED CHEQUES (PDC) & TALLY XML VOUCHER EXPORT (IN-HOME FINANCE)
+# =========================================================================
+
+@router.get("/pdc", dependencies=[Depends(require_role(["accounts_coordinator", "admin", "super_admin"]))])
+async def list_pdc_records(db: AsyncSession = Depends(get_db)):
+    from app.models.models import PostDatedCheque
+    res = await db.execute(select(PostDatedCheque).order_by(PostDatedCheque.id.desc()))
+    items = res.scalars().all()
+    return [
+        {
+            "id": p.id,
+            "student_id": p.student_id,
+            "student_name": p.student_name,
+            "class_name": p.class_name,
+            "cheque_no": p.cheque_no,
+            "bank_name": p.bank_name,
+            "cheque_date": p.cheque_date,
+            "amount": p.amount,
+            "status": p.status,
+            "bounce_reason": p.bounce_reason,
+            "bounce_fine": p.bounce_fine,
+            "receipt_no": p.receipt_no,
+        }
+        for p in items
+    ]
+
+
+@router.post("/pdc", status_code=201, dependencies=[Depends(require_role(["accounts_coordinator", "admin", "super_admin"]))])
+async def register_pdc(payload: dict, db: AsyncSession = Depends(get_db)):
+    from app.models.models import PostDatedCheque
+    cheque_no = str(payload.get("cheque_no", "")).strip()
+    bank_name = str(payload.get("bank_name", "")).strip()
+    student_name = str(payload.get("student_name", "")).strip()
+    amount = float(payload.get("amount") or 0)
+    if not cheque_no or not bank_name or not student_name or amount <= 0:
+        raise HTTPException(status_code=400, detail="student_name, cheque_no, bank_name, and positive amount are required.")
+
+    pdc = PostDatedCheque(
+        student_id=payload.get("student_id"),
+        student_name=student_name,
+        class_name=str(payload.get("class_name", "Class 8-A")).strip(),
+        cheque_no=cheque_no,
+        bank_name=bank_name,
+        cheque_date=str(payload.get("cheque_date", datetime.date.today().isoformat())).strip(),
+        amount=amount,
+        status="Pending",
+    )
+    db.add(pdc)
+    await db.commit()
+    await db.refresh(pdc)
+    return {
+        "id": pdc.id,
+        "student_id": pdc.student_id,
+        "student_name": pdc.student_name,
+        "class_name": pdc.class_name,
+        "cheque_no": pdc.cheque_no,
+        "bank_name": pdc.bank_name,
+        "cheque_date": pdc.cheque_date,
+        "amount": pdc.amount,
+        "status": pdc.status,
+        "bounce_reason": pdc.bounce_reason,
+        "bounce_fine": pdc.bounce_fine,
+        "receipt_no": pdc.receipt_no,
+    }
+
+
+@router.post("/pdc/{pdc_id}/clear", dependencies=[Depends(require_role(["accounts_coordinator", "admin", "super_admin"]))])
+async def clear_pdc(pdc_id: int, db: AsyncSession = Depends(get_db)):
+    from app.models.models import PostDatedCheque
+    res = await db.execute(select(PostDatedCheque).where(PostDatedCheque.id == pdc_id))
+    pdc = res.scalars().first()
+    if not pdc:
+        raise HTTPException(status_code=404, detail="PDC record not found.")
+    if pdc.status == "Cleared":
+        raise HTTPException(status_code=400, detail="PDC is already cleared.")
+
+    receipt_no = f"CHQ-{pdc.cheque_no}-{pdc.id}"
+    pdc.status = "Cleared"
+    pdc.receipt_no = receipt_no
+    pdc.updated_at = datetime.datetime.utcnow()
+
+    db.add(PaymentTransaction(
+        utr_number=receipt_no,
+        student_name=pdc.student_name,
+        class_name=pdc.class_name,
+        parent_name="Cheque / PDC",
+        amount=pdc.amount,
+        payment_method="Cheque",
+        bank_name=pdc.bank_name,
+        milestone_title=f"PDC Clearance ({pdc.cheque_no})",
+        status="Success",
+        reconciled=True,
+        reconciled_at=datetime.datetime.utcnow(),
+    ))
+    await db.commit()
+    await db.refresh(pdc)
+    return {"id": pdc.id, "status": pdc.status, "receipt_no": pdc.receipt_no}
+
+
+@router.post("/pdc/{pdc_id}/bounce", dependencies=[Depends(require_role(["accounts_coordinator", "admin", "super_admin"]))])
+async def bounce_pdc(pdc_id: int, payload: dict, db: AsyncSession = Depends(get_db)):
+    from app.models.models import PostDatedCheque, FeeMilestone
+    res = await db.execute(select(PostDatedCheque).where(PostDatedCheque.id == pdc_id))
+    pdc = res.scalars().first()
+    if not pdc:
+        raise HTTPException(status_code=404, detail="PDC record not found.")
+
+    fine = float(payload.get("bounce_fine") or 500.0)
+    reason = str(payload.get("bounce_reason", "Insufficient Funds / Dishonoured")).strip()
+    pdc.status = "Bounced"
+    pdc.bounce_reason = reason
+    pdc.bounce_fine = fine
+    pdc.updated_at = datetime.datetime.utcnow()
+
+    if pdc.student_id:
+        db.add(FeeMilestone(
+            student_id=pdc.student_id,
+            title=f"Cheque Bounce Fine ({pdc.cheque_no})",
+            amount=fine,
+            due_date="Immediate",
+            status="Pending",
+        ))
+
+    await db.commit()
+    await db.refresh(pdc)
+    return {"id": pdc.id, "status": pdc.status, "bounce_reason": pdc.bounce_reason, "bounce_fine": pdc.bounce_fine}
+
+
+@router.get("/export/tally-xml", dependencies=[Depends(require_role(["accounts_coordinator", "admin", "super_admin"]))])
+async def export_tally_xml(db: AsyncSession = Depends(get_db)):
+    """Generate Tally-compatible XML daybook vouchers from PaymentTransaction and VendorInvoice."""
+    from fastapi.responses import Response
+    from xml.sax.saxutils import escape
+
+    tx_res = await db.execute(select(PaymentTransaction).order_by(PaymentTransaction.id.desc()).limit(200))
+    txs = tx_res.scalars().all()
+    inv_res = await db.execute(select(VendorInvoice).order_by(VendorInvoice.id.desc()).limit(100))
+    invs = inv_res.scalars().all()
+
+    vouchers = []
+    for t in txs:
+        dt = (t.transaction_date or datetime.datetime.utcnow()).strftime("%Y%m%d")
+        vouchers.append(
+            f'<TALLYMESSAGE xmlns:UDF="TallyUDF"><VOUCHER VCHTYPE="Receipt" ACTION="Create">'
+            f'<DATE>{dt}</DATE>'
+            f'<VOUCHERTYPENAME>Receipt</VOUCHERTYPENAME>'
+            f'<NARRATION>{escape(f"{t.student_name} ({t.class_name}) - {t.milestone_title} [{t.utr_number}]")}</NARRATION>'
+            f'<ALLLEDGERENTRIES.LIST><LEDGERNAME>{escape(t.bank_name or t.payment_method)}</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><AMOUNT>-{t.amount:.2f}</AMOUNT></ALLLEDGERENTRIES.LIST>'
+            f'<ALLLEDGERENTRIES.LIST><LEDGERNAME>Student Fee Income</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>{t.amount:.2f}</AMOUNT></ALLLEDGERENTRIES.LIST>'
+            f'</VOUCHER></TALLYMESSAGE>'
+        )
+    for v in invs:
+        vouchers.append(
+            f'<TALLYMESSAGE xmlns:UDF="TallyUDF"><VOUCHER VCHTYPE="Payment" ACTION="Create">'
+            f'<DATE>{datetime.datetime.utcnow().strftime("%Y%m%d")}</DATE>'
+            f'<VOUCHERTYPENAME>Payment</VOUCHERTYPENAME>'
+            f'<NARRATION>{escape(f"Vendor: {v.vendor_name} - {v.invoice_no}")}</NARRATION>'
+            f'<ALLLEDGERENTRIES.LIST><LEDGERNAME>{escape(v.vendor_name)}</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><AMOUNT>-{v.amount:.2f}</AMOUNT></ALLLEDGERENTRIES.LIST>'
+            f'<ALLLEDGERENTRIES.LIST><LEDGERNAME>School Operating Expenses</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>{v.amount:.2f}</AMOUNT></ALLLEDGERENTRIES.LIST>'
+            f'</VOUCHER></TALLYMESSAGE>'
+        )
+
+    xml_body = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>'
+        '<BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>Vouchers</REPORTNAME></REQUESTDESC>'
+        f'<REQUESTDATA>{"".join(vouchers)}</REQUESTDATA>'
+        '</IMPORTDATA></BODY></ENVELOPE>'
+    )
+    return Response(
+        content=xml_body,
+        media_type="application/xml",
+        headers={"Content-Disposition": "attachment; filename=EDU360_Tally_Vouchers.xml"},
+    )

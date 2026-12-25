@@ -377,6 +377,13 @@ export function UnifiedSISView({ studentId = 1, student, viewerRole, initialTab 
     triggerToast('Physical handover register scan verified & locked in legal vault');
   };
 
+  const handleRevertExit = async () => {
+    if (!exitClearance) return;
+    await api.resetExitClearance(exitClearance.id);
+    setExitClearance(null);
+    triggerToast(`Exit clearance undone for ${currentStudentName}. Student restored to Active.`);
+  };
+
   // Handle adding new remark (Teacher / Admin)
   const handleAddRemark = (e: React.FormEvent) => {
     e.preventDefault();
@@ -2132,6 +2139,7 @@ export function UnifiedSISView({ studentId = 1, student, viewerRole, initialTab 
                 clearance={exitClearance}
                 role="admin"
                 onVerifyPhysical={handleVerifyPhysicalExit}
+                onRevertClearance={handleRevertExit}
               />
             </div>
           ) : (

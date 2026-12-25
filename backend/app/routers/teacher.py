@@ -11,7 +11,8 @@ from app.models.models import (
     LiveClass, AttendanceRecord, Student, Homework, HomeworkSubmission,
     FocusTable, LeaveRequest, ParentTeacherMessage, RemedialSprint, SecurityAuditLog,
     PTMSlot, ParentTeacherNote, StaffPermission, SubstitutionSlot,
-    AcademicSubject, SubjectAttendanceSession, SubjectAttendanceEntry
+    AcademicSubject, SubjectAttendanceSession, SubjectAttendanceEntry,
+    TeacherClassAssignment, User
 )
 from app.schemas.schemas import (
     LiveClassResponse, AttendanceRecordResponse, AttendanceJoinSimulate, AttendanceOverride,
@@ -31,6 +32,78 @@ from app.routers.notifications import create_system_notification
 from app.core.rbac import require_role, resolve_caller_identity
 
 router = APIRouter(prefix="/api/teacher", tags=["teacher"], dependencies=[Depends(require_role(["teacher", "admin", "principal", "super_admin", "academic_coordinator", "student", "parent"]))])
+
+
+async def _resolve_teacher_scope(db: AsyncSession, caller: dict) -> dict:
+    """Resolve whether caller is a Class Teacher (Homeroom) or Subject Teacher and which class/subject scopes they hold."""
+    role = (caller.get("role") or "").lower()
+    if role in ("admin", "principal", "super_admin", "academic_coordinator"):
+        return {
+            "role": role,
+            "is_homeroom_teacher": True,
+            "homeroom_classes": ["*"],
+            "primary_subject": "All Subjects",
+            "assignments": [],
+        }
+
+    uid_str = str(caller.get("user_id") or "").strip()
+    uid = int(uid_str) if uid_str.isdigit() and int(uid_str) > 0 else None
+    rows = []
+    if uid:
+        res = await db.execute(select(TeacherClassAssignment).where(TeacherClassAssignment.teacher_user_id == uid))
+        rows = res.scalars().all()
+        if not rows:
+            u_res = await db.execute(select(User).where(User.id == uid))
+            u_obj = u_res.scalars().first()
+            if u_obj and u_obj.username:
+                res = await db.execute(select(TeacherClassAssignment).where(TeacherClassAssignment.teacher_username == u_obj.username))
+                rows = res.scalars().all()
+
+    if not rows:
+        # Fallback if DB not yet seeded or anonymous test header
+        if uid in (None, 2):
+            return {
+                "role": role or "teacher",
+                "is_homeroom_teacher": True,
+                "homeroom_classes": ["Class 8-B"],
+                "primary_subject": "Mathematics",
+                "assignments": [
+                    {"class_name": "Class 8", "section": "B", "subject_name": "Mathematics", "is_class_teacher": True},
+                    {"class_name": "Class 9", "section": "A", "subject_name": "Mathematics", "is_class_teacher": False},
+                ],
+            }
+        return {
+            "role": role or "teacher",
+            "is_homeroom_teacher": False,
+            "homeroom_classes": [],
+            "primary_subject": "Subject Faculty",
+            "assignments": [],
+        }
+
+    homeroom_classes = [f"{r.class_name}-{r.section}" for r in rows if r.is_class_teacher]
+    return {
+        "role": role or "teacher",
+        "is_homeroom_teacher": len(homeroom_classes) > 0,
+        "homeroom_classes": homeroom_classes,
+        "primary_subject": rows[0].subject_name,
+        "assignments": [
+            {
+                "class_name": r.class_name,
+                "section": r.section,
+                "subject_name": r.subject_name,
+                "is_class_teacher": bool(r.is_class_teacher),
+            }
+            for r in rows
+        ],
+    }
+
+
+@router.get("/me/scope")
+async def get_my_teacher_scope(
+    caller: dict = Depends(resolve_caller_identity),
+    db: AsyncSession = Depends(get_db),
+):
+    return await _resolve_teacher_scope(db, caller)
 
 # --- 1. Live Class & 10-Minute Auto-Attendance Rule ---
 @router.get("/live-classes", response_model=list[LiveClassResponse])
@@ -588,6 +661,70 @@ async def create_teacher_homework(req: HomeworkCreate, db: AsyncSession = Depend
 
     return new_hw
 
+
+class HomeworkReminderRequest(BaseModel):
+    student_name: str
+    student_id: Optional[int] = None
+    homework_id: Optional[int] = None
+    homework_title: str = "Homework Assignment"
+    subject: str = "Mathematics"
+    teacher_name: str = "Subject Teacher"
+
+
+@router.post("/homework/remind-missing", dependencies=_TEACHER_ONLY_DEPS)
+async def remind_missing_homework(req: HomeworkReminderRequest, db: AsyncSession = Depends(get_db)):
+    st = None
+    if req.student_id:
+        res = await db.execute(select(Student).where(Student.id == req.student_id))
+        st = res.scalars().first()
+    if not st and req.student_name:
+        res = await db.execute(select(Student).where(Student.name.ilike(f"%{req.student_name.strip()}%")))
+        st = res.scalars().first()
+
+    # Notify Parent
+    await create_system_notification(
+        db=db,
+        recipient_user_id=st.parent_user_id if st and st.parent_user_id else None,
+        recipient_role="parent",
+        sender_name=req.teacher_name,
+        sender_role="teacher",
+        title=f"Missing Homework Alert: {req.subject}",
+        message=f"{req.student_name} has not submitted '{req.homework_title}' ({req.subject}). Please help ensure timely completion.",
+        notification_type="HOMEWORK_REMINDER",
+        priority="HIGH",
+        action_url="/parent",
+        metadata_dict={
+            "student_id": st.id if st else req.student_id,
+            "student_name": req.student_name,
+            "homework_id": req.homework_id,
+            "homework_title": req.homework_title,
+            "subject": req.subject,
+        },
+    )
+    # Notify Student
+    await create_system_notification(
+        db=db,
+        recipient_user_id=st.user_id if st and st.user_id else None,
+        recipient_role="student",
+        sender_name=req.teacher_name,
+        sender_role="teacher",
+        title=f"Pending Homework Reminder: {req.subject}",
+        message=f"Your submission for '{req.homework_title}' is currently Missing. Please upload your work.",
+        notification_type="HOMEWORK_REMINDER",
+        priority="HIGH",
+        action_url="/student?tab=homework",
+        metadata_dict={
+            "student_id": st.id if st else req.student_id,
+            "homework_id": req.homework_id,
+            "subject": req.subject,
+        },
+    )
+    await db.commit()
+    return {
+        "success": True,
+        "message": f"Homework reminder sent to {req.student_name}'s Parent & Student Portal ✓",
+    }
+
 @router.get("/homework/{homework_id}/submissions", response_model=list[HomeworkSubmissionResponse])
 async def get_homework_submissions(homework_id: int, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(HomeworkSubmission).where(HomeworkSubmission.homework_id == homework_id))
@@ -899,30 +1036,70 @@ async def review_leave_request(request_id: int, req: LeaveRequestReview, db: Asy
     return lr
 
 @router.get("/parent-context/{student_id}", dependencies=_TEACHER_ONLY_DEPS)
-async def get_parent_chat_context(student_id: int, db: AsyncSession = Depends(get_db)):
+async def get_parent_chat_context(
+    student_id: int,
+    caller: dict = Depends(resolve_caller_identity),
+    db: AsyncSession = Depends(get_db),
+):
     result = await db.execute(select(Student).where(Student.id == student_id))
     st = result.scalars().first()
     if not st:
         raise HTTPException(status_code=404, detail="Student not found")
+
+    scope = await _resolve_teacher_scope(db, caller)
+    st_section_key = f"{st.class_name}-{st.section}"
+    has_homeroom_access = (
+        "*" in scope["homeroom_classes"] or st_section_key in scope["homeroom_classes"]
+    )
+
+    all_grades = [
+        {"subject": "Mathematics", "score": "52%", "alert": "In Focus Table"},
+        {"subject": "Physics", "score": "78%", "alert": "Normal"},
+        {"subject": "English Literature", "score": "88%", "alert": "Excellent"},
+    ]
+
+    if not has_homeroom_access:
+        subj = scope["primary_subject"]
+        return {
+            "scope_mode": "SUBJECT_ONLY",
+            "sis_restricted": True,
+            "subject_name": subj,
+            "student_name": st.name,
+            "class_name": st_section_key,
+            "attendance_pct": None,
+            "academic_average_pct": None,
+            "parent_name": st.guardian_name,
+            "parent_phone": None,
+            "parent_email": None,
+            "fee_status": "Restricted to Class Teacher",
+            "recent_grades": [g for g in all_grades if g["subject"].lower() == subj.lower()],
+        }
+
     return {
+        "scope_mode": "HOMEROOM_CLASS",
+        "sis_restricted": False,
         "student_name": st.name,
-        "class_name": f"{st.class_name}-{st.section}",
+        "class_name": st_section_key,
         "attendance_pct": st.attendance_pct,
         "academic_average_pct": st.academic_average_pct,
         "parent_name": st.guardian_name,
         "parent_phone": st.guardian_phone,
         "parent_email": st.guardian_email,
         "fee_status": "Up to Date (Milestone 2 Pending)",
-        "recent_grades": [
-            {"subject": "Mathematics", "score": "52%", "alert": "In Focus Table"},
-            {"subject": "Physics", "score": "78%", "alert": "Normal"},
-            {"subject": "English Literature", "score": "88%", "alert": "Excellent"}
-        ]
+        "recent_grades": all_grades,
     }
 
 # --- 5. Student Roster (Class 8B & 9A) ---
 @router.get("/students", dependencies=_TEACHER_ONLY_DEPS)
-async def list_teacher_students(include_withdrawn: bool = False, db: AsyncSession = Depends(get_db)):
+async def list_teacher_students(
+    include_withdrawn: bool = False,
+    caller: dict = Depends(resolve_caller_identity),
+    db: AsyncSession = Depends(get_db),
+):
+    scope = await _resolve_teacher_scope(db, caller)
+    homeroom_set = set(scope.get("homeroom_classes") or [])
+    has_wildcard = "*" in homeroom_set
+
     stmt = select(Student)
     if not include_withdrawn:
         stmt = stmt.where(or_(Student.status != "Withdrawn", Student.status.is_(None)))
@@ -993,19 +1170,22 @@ async def list_teacher_students(include_withdrawn: bool = False, db: AsyncSessio
             att_flag = "PRESENT"
             last_active_str = "Today, 10:15 AM"
 
+        section_key = f"{s.class_name}-{s.section}"
+        is_homeroom = has_wildcard or section_key in homeroom_set
         output.append({
             "id": s.id,
             "name": s.name,
             "roll_no": s.roll_no,
             "status": s.status or "Active",
-            "class_name": f"{s.class_name}-{s.section}",
+            "class_name": section_key,
             "raw_class": s.class_name,
             "section": s.section,
-            "attendance_pct": s.attendance_pct,
-            "missed_classes_count": max(0, int(round((100 - (s.attendance_pct or 90.0)) * 0.3))),
-            "academic_average_pct": s.academic_average_pct,
-            "guardian_name": s.guardian_name,
-            "guardian_phone": s.guardian_phone,
+            "sis_restricted": not is_homeroom,
+            "attendance_pct": s.attendance_pct if is_homeroom else None,
+            "missed_classes_count": max(0, int(round((100 - (s.attendance_pct or 90.0)) * 0.3))) if is_homeroom else None,
+            "academic_average_pct": s.academic_average_pct if is_homeroom else None,
+            "guardian_name": s.guardian_name if is_homeroom else None,
+            "guardian_phone": s.guardian_phone if is_homeroom else None,
             "has_focus_table": s.id in sprint_map or s.id in [1, 2, 4, 10],
             "focus_concept": sprint_map[s.id].weak_concept if s.id in sprint_map else ("Quadratic Factorization & Negative Signs" if s.id == 1 else ("Polynomial Division & Remainder Theorem" if s.id == 10 else None)),
             "homework_status": "Submitted" if s.id != 3 else "Pending",
@@ -1013,8 +1193,8 @@ async def list_teacher_students(include_withdrawn: bool = False, db: AsyncSessio
             "is_on_leave": is_on_leave,
             "is_leave_pending": is_leave_pending,
             "leave_status": leave_status_str,
-            "leave_reason": lr.reason if lr else None,
-            "is_medical_leave": lr.is_medical if lr else False,
+            "leave_reason": lr.reason if (lr and is_homeroom) else None,
+            "is_medical_leave": lr.is_medical if (lr and is_homeroom) else False,
             "leave_from_date": lr.from_date if lr else None,
             "leave_to_date": lr.to_date if lr else None,
             "today_attendance_status": today_att_status,
@@ -1877,40 +2057,75 @@ async def _ensure_parent_notes_seeded(db: AsyncSession):
         print(f"Error seeding ParentTeacherNote: {e}")
 
 @router.get("/parent-notes", response_model=list[ParentTeacherNoteResponse])
-async def get_parent_teacher_notes(scope: str = None, db: AsyncSession = Depends(get_db)):
+async def get_parent_teacher_notes(
+    scope: str = None,
+    caller: dict = Depends(resolve_caller_identity),
+    db: AsyncSession = Depends(get_db),
+):
     await _ensure_parent_notes_seeded(db)
+    t_scope = await _resolve_teacher_scope(db, caller)
+    is_subject_only = t_scope["role"] == "teacher" and not t_scope["is_homeroom_teacher"]
+    primary_subj = (t_scope["primary_subject"] or "").lower()
+
     try:
         stmt = select(ParentTeacherNote)
         if scope and scope != "ALL":
             stmt = stmt.where(ParentTeacherNote.interaction_scope == scope)
+        elif is_subject_only:
+            stmt = stmt.where(ParentTeacherNote.interaction_scope == "SUBJECT_SPECIFIC")
         stmt = stmt.order_by(ParentTeacherNote.recorded_at.desc())
         res = await db.execute(stmt)
         notes = res.scalars().all()
         if notes:
-            return [_ptn_to_dict(n) for n in notes]
+            out = [_ptn_to_dict(n) for n in notes]
+            if is_subject_only and primary_subj:
+                out = [
+                    n for n in out
+                    if n.get("interaction_scope") == "SUBJECT_SPECIFIC"
+                    and (not n.get("subject_name") or n.get("subject_name", "").lower() == primary_subj)
+                ]
+            return out
     except Exception as e:
         print(f"Error querying ParentTeacherNote in teacher: {e}")
+    fallback = _parent_teacher_notes
     if scope and scope != "ALL":
-        return [n for n in _parent_teacher_notes if n["interaction_scope"] == scope]
-    return _parent_teacher_notes
+        fallback = [n for n in fallback if n["interaction_scope"] == scope]
+    if is_subject_only and primary_subj:
+        fallback = [
+            n for n in fallback
+            if n.get("interaction_scope") == "SUBJECT_SPECIFIC"
+            and (not n.get("subject_name") or n.get("subject_name", "").lower() == primary_subj)
+        ]
+    return fallback
 
 @router.post("/parent-notes", response_model=ParentTeacherNoteResponse)
-async def create_parent_teacher_note(req: ParentTeacherNoteCreate, db: AsyncSession = Depends(get_db)):
+async def create_parent_teacher_note(
+    req: ParentTeacherNoteCreate,
+    caller: dict = Depends(resolve_caller_identity),
+    db: AsyncSession = Depends(get_db),
+):
+    t_scope = await _resolve_teacher_scope(db, caller)
+    enforced_scope = req.interaction_scope
+    enforced_subject = req.subject_name
+    if t_scope["role"] == "teacher" and not t_scope["is_homeroom_teacher"]:
+        enforced_scope = "SUBJECT_SPECIFIC"
+        enforced_subject = req.subject_name or t_scope["primary_subject"]
+
     note_id = f"note-{int(datetime.datetime.utcnow().timestamp())}"
     created_at_str = datetime.datetime.utcnow().strftime("%d %b %Y, %I:%M %p")
     new_note = {
         "id": note_id,
-        "interaction_scope": req.interaction_scope,
+        "interaction_scope": enforced_scope,
         "student_id": req.student_id,
         "student_name": req.student_name,
         "student_class": req.student_class,
         "parent_id": req.parent_id,
         "parent_name": req.parent_name,
-        "parent_phone": req.parent_phone,
+        "parent_phone": "" if enforced_scope == "SUBJECT_SPECIFIC" and not t_scope["is_homeroom_teacher"] else req.parent_phone,
         "teacher_id": req.teacher_id,
         "teacher_name": req.teacher_name,
         "subject_id": req.subject_id,
-        "subject_name": req.subject_name,
+        "subject_name": enforced_subject,
         "homeroom_teacher_id": req.homeroom_teacher_id,
         "note_type": req.note_type,
         "content": req.content,
@@ -1922,17 +2137,17 @@ async def create_parent_teacher_note(req: ParentTeacherNoteCreate, db: AsyncSess
     try:
         db_n = ParentTeacherNote(
             id=note_id,
-            interaction_scope=req.interaction_scope,
+            interaction_scope=enforced_scope,
             student_id=req.student_id,
             student_name=req.student_name,
             student_class=req.student_class,
             parent_id=req.parent_id,
             parent_name=req.parent_name,
-            parent_phone=req.parent_phone,
+            parent_phone=new_note["parent_phone"],
             teacher_id=req.teacher_id,
             teacher_name=req.teacher_name,
             subject_id=req.subject_id,
-            subject_name=req.subject_name,
+            subject_name=enforced_subject,
             homeroom_teacher_id=req.homeroom_teacher_id,
             note_type=req.note_type,
             content=req.content,

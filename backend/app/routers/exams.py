@@ -13,8 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, or_, and_
 from app.core.database import get_db
 from app.core.clock import ClockProvider
-from app.models.models import Exam, ExamSubmission, Student, User, RemedialSprint, FocusTable, QuestionPaper, ExamSchedule, ReportCard, HallTicket, AbsenteeRecord, AdminTask, ExamCandidateAttempt, ProctorTelemetryLog, SecurityAuditLog, ReExamRequest, FeeDefaulter, CurriculumPacing
-from app.core.rbac import require_role
+from app.models.models import Exam, ExamSubmission, Student, User, RemedialSprint, FocusTable, QuestionPaper, ExamSchedule, ReportCard, HallTicket, AbsenteeRecord, AdminTask, ExamCandidateAttempt, ProctorTelemetryLog, SecurityAuditLog, ReExamRequest, FeeDefaulter, CurriculumPacing, GradingModerationPolicy
+from app.core.rbac import require_role, resolve_caller_identity
 from app.core.config import settings, get_current_gemini_key, get_current_gemini_model
 from app.routers.notifications import create_system_notification
 import httpx
@@ -1369,15 +1369,15 @@ def compute_schedule_lifecycle(
         if start_dt and not end_dt:
             end_dt = start_dt + timedelta(hours=3)
 
-        # Auto-expire COMMENCED or SCHEDULED exams once scheduled end_dt has passed
+        # 2. Authoritative check on explicit invigilator session status (COMMENCED overrides stale seeded dates)
+        if session_status and str(session_status).upper() == "COMMENCED":
+            return "LIVE"
+
+        # Auto-expire SCHEDULED exams once scheduled end_dt or date has passed
         if end_dt and now > end_dt:
             return "CONCLUDED"
         if target_date and target_date < now.date():
             return "CONCLUDED"
-
-        # 2. Authoritative check on explicit invigilator session status while within valid window
-        if session_status and str(session_status).upper() == "COMMENCED":
-            return "LIVE"
 
         if session_status and str(session_status).upper() == "SCHEDULED":
             return "UPCOMING"
@@ -1593,19 +1593,14 @@ async def create_exam_schedule(
             metadata_dict={"schedule_id": sched.id, "subject": req.subject, "exam_mode": final_mode}
         )
 
-        # 2. Notify Assigned Invigilator (Teacher)
-        invig_uid = 2
-        invig_lower = (final_invigilator or "").lower()
-        if "raman" in invig_lower:
-            invig_uid = 12
-        elif "sen" in invig_lower:
-            invig_uid = 13
-        elif "sunitha" in invig_lower or "rao" in invig_lower:
-            invig_uid = 14
-        elif "kalyani" in invig_lower:
-            invig_uid = 15
-        elif "shalini" in invig_lower:
-            invig_uid = 16
+        # 2. Notify Assigned Invigilator (Teacher) — dynamic User lookup with fallback
+        invig_res = await db.execute(
+            select(User.id).where(
+                User.role == "teacher",
+                User.name.ilike(f"%{(final_invigilator or '').strip()}%"),
+            )
+        )
+        invig_uid = invig_res.scalars().first() or 2
 
         await create_system_notification(
             db=db,
@@ -1959,19 +1954,14 @@ async def create_batch_class_schedules(
             )
             db.add(task)
 
-            # Notify Invigilator (Teacher)
-            invig_uid2 = 2
-            invig_lower2 = (slot.chief_invigilator_name or "").lower()
-            if "raman" in invig_lower2:
-                invig_uid2 = 12
-            elif "sen" in invig_lower2:
-                invig_uid2 = 13
-            elif "sunitha" in invig_lower2 or "rao" in invig_lower2:
-                invig_uid2 = 14
-            elif "kalyani" in invig_lower2:
-                invig_uid2 = 15
-            elif "shalini" in invig_lower2:
-                invig_uid2 = 16
+            # Notify Invigilator (Teacher) — dynamic User lookup with fallback
+            invig_res2 = await db.execute(
+                select(User.id).where(
+                    User.role == "teacher",
+                    User.name.ilike(f"%{invig_name.strip()}%"),
+                )
+            )
+            invig_uid2 = invig_res2.scalars().first() or 2
 
             await create_system_notification(
                 db=db,
@@ -2278,6 +2268,307 @@ async def moderate_exam_gradebook(exam_id: int, db: AsyncSession = Depends(get_d
     await db.commit()
     return {"success": True, "message": f"Grade moderation approved for {ex.title}.", "is_moderated": True}
 
+
+def _map_class_to_policy_group(class_name: str) -> str:
+    """Maps concrete class names (e.g. 'Class 8-B') to Admin policy tier ('Classes 6-8')."""
+    base = (class_name or "").split("-")[0].strip().lower()
+    for n in range(1, 6):
+        if f"class {n}" == base or f"grade {n}" == base:
+            return "Classes 1-5"
+    for n in range(6, 9):
+        if f"class {n}" == base or f"grade {n}" == base:
+            return "Classes 6-8"
+    if "class 9" in base or "grade 9" in base:
+        return "Class 9"
+    return "Class 10"
+
+
+async def _resolve_grading_policy(db: AsyncSession, class_name: str) -> dict:
+    group = _map_class_to_policy_group(class_name)
+    res = await db.execute(select(GradingModerationPolicy).where(GradingModerationPolicy.class_group == group))
+    p = res.scalars().first()
+    if p:
+        return {
+            "class_group": p.class_group,
+            "pass_percentage": p.pass_percentage,
+            "grading_scheme": p.grading_scheme,
+            "allow_grace_marks": p.allow_grace_marks,
+            "max_grace_per_subject": p.max_grace_per_subject,
+            "max_cohort_moderation_pct": p.max_cohort_moderation_pct,
+            "require_admin_approval_above_pct": p.require_admin_approval_above_pct,
+        }
+    return {
+        "class_group": group,
+        "pass_percentage": 33.0,
+        "grading_scheme": "CBSE_A1_E",
+        "allow_grace_marks": True,
+        "max_grace_per_subject": 3,
+        "max_cohort_moderation_pct": 5.0,
+        "require_admin_approval_above_pct": 5.0,
+    }
+
+
+@router.get("/{exam_id}/moderation-analytics", dependencies=[Depends(require_role(["exam_coordinator", "admin", "principal", "super_admin"]))])
+async def get_exam_moderation_analytics(exam_id: int, db: AsyncSession = Depends(get_db)):
+    """Returns policy-aware score distribution, borderline students, and raw vs moderated marks."""
+    ex_res = await db.execute(select(Exam).where(Exam.id == exam_id))
+    ex = ex_res.scalars().first()
+    if not ex:
+        raise HTTPException(status_code=404, detail="Exam not found")
+
+    policy = await _resolve_grading_policy(db, ex.class_name)
+    total_marks = ex.total_marks or 100.0
+    pass_pct = policy["pass_percentage"]
+    pass_marks = round((total_marks * pass_pct) / 100.0, 2)
+
+    rows_res = await db.execute(
+        select(ExamSubmission, Student)
+        .join(Student, Student.id == ExamSubmission.student_id)
+        .where(ExamSubmission.exam_id == exam_id, ExamSubmission.marks_obtained.is_not(None))
+        .order_by(Student.roll_no.asc())
+    )
+    rows = rows_res.all()
+
+    students_out = []
+    pcts = []
+    borderline = []
+    buckets = {"failing": 0, "passing": 0, "merit": 0, "distinction": 0}
+
+    for sub, std in rows:
+        raw = sub.raw_marks if sub.raw_marks is not None else sub.marks_obtained
+        mod_delta = getattr(sub, "moderation_delta", 0.0) or 0.0
+        grace = getattr(sub, "grace_marks", 0.0) or 0.0
+        final_m = sub.marks_obtained if sub.marks_obtained is not None else raw
+        pct = round((final_m / total_marks) * 100.0, 1) if total_marks else 0.0
+        pcts.append(pct)
+        is_passing = pct >= pass_pct
+
+        if pct < pass_pct:
+            buckets["failing"] += 1
+            gap = round(pass_marks - final_m, 2)
+            if policy["allow_grace_marks"] and 0 < gap <= policy["max_grace_per_subject"]:
+                borderline.append({
+                    "submission_id": sub.id,
+                    "student_id": std.id,
+                    "name": std.name,
+                    "roll_no": std.roll_no,
+                    "final_marks": final_m,
+                    "marks_needed_to_pass": gap,
+                })
+        elif pct < 60.0:
+            buckets["passing"] += 1
+        elif pct < 75.0:
+            buckets["merit"] += 1
+        else:
+            buckets["distinction"] += 1
+
+        students_out.append({
+            "submission_id": sub.id,
+            "student_id": std.id,
+            "name": std.name,
+            "roll_no": std.roll_no,
+            "raw_marks": raw,
+            "moderation_delta": mod_delta,
+            "grace_marks": grace,
+            "final_marks": final_m,
+            "percentage": pct,
+            "is_passing": is_passing,
+            "moderation_reason": getattr(sub, "moderation_reason", None),
+        })
+
+    sorted_pcts = sorted(pcts)
+    n = len(sorted_pcts)
+    mean_pct = round(sum(sorted_pcts) / n, 1) if n else 0.0
+    median_pct = round((sorted_pcts[n // 2] if n % 2 == 1 else (sorted_pcts[n // 2 - 1] + sorted_pcts[n // 2]) / 2), 1) if n else 0.0
+    pass_rate = round((sum(1 for p in sorted_pcts if p >= pass_pct) / n) * 100.0, 1) if n else 0.0
+
+    return {
+        "success": True,
+        "exam": {
+            "id": ex.id,
+            "title": ex.title,
+            "subject": ex.subject,
+            "class_name": ex.class_name,
+            "section": ex.section,
+            "total_marks": total_marks,
+            "is_locked": getattr(ex, "is_locked", False),
+            "is_moderated": getattr(ex, "is_moderated", False),
+        },
+        "policy": policy,
+        "stats": {
+            "graded_count": n,
+            "mean_pct": mean_pct,
+            "median_pct": median_pct,
+            "pass_rate_pct": pass_rate,
+            "highest_pct": max(sorted_pcts) if n else 0.0,
+            "lowest_pct": min(sorted_pcts) if n else 0.0,
+            "pass_marks": pass_marks,
+            "buckets": buckets,
+        },
+        "borderline_students": borderline,
+        "students": students_out,
+    }
+
+
+class ApplyModerationRequest(BaseModel):
+    mode: str  # COHORT_BONUS, COHORT_SCALE_PCT, GRACE_BORDERLINE
+    value: float
+    reason: str
+    student_ids: Optional[List[int]] = None
+    preview_only: bool = False
+
+
+@router.post("/{exam_id}/apply-moderation", dependencies=[Depends(require_role(["exam_coordinator", "admin", "principal", "super_admin"]))])
+async def apply_exam_moderation(
+    exam_id: int,
+    req: ApplyModerationRequest,
+    identity: dict = Depends(resolve_caller_identity),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Applies guardrailed cohort moderation or borderline grace marks while preserving raw_marks.
+    Supports preview_only=True and auto-escalates cohort boosts exceeding Admin's policy cap.
+    """
+    ex_res = await db.execute(select(Exam).where(Exam.id == exam_id))
+    ex = ex_res.scalars().first()
+    if not ex:
+        raise HTTPException(status_code=404, detail="Exam not found")
+
+    caller_role = identity.get("role", "")
+    is_admin = caller_role in {"admin", "principal", "super_admin", "system"}
+
+    if getattr(ex, "is_locked", False) and not is_admin:
+        raise HTTPException(status_code=403, detail="Gradebook is locked. Only Principal/Admin override can modify marks.")
+
+    if req.mode not in {"COHORT_BONUS", "COHORT_SCALE_PCT", "GRACE_BORDERLINE"}:
+        raise HTTPException(status_code=400, detail="Invalid moderation mode")
+    if req.value <= 0:
+        raise HTTPException(status_code=400, detail="Moderation value must be greater than 0")
+
+    policy = await _resolve_grading_policy(db, ex.class_name)
+    total_marks = ex.total_marks or 100.0
+    pass_pct = policy["pass_percentage"]
+    pass_marks = (total_marks * pass_pct) / 100.0
+
+    # Enforce Policy Guardrails
+    if req.mode == "GRACE_BORDERLINE":
+        if not policy["allow_grace_marks"]:
+            raise HTTPException(status_code=400, detail=f"Grace marks are disabled by Admin policy for {policy['class_group']}.")
+        if req.value > policy["max_grace_per_subject"]:
+            raise HTTPException(status_code=400, detail=f"Grace marks ({req.value}) exceed Admin limit of {policy['max_grace_per_subject']} for {policy['class_group']}.")
+
+    effective_pct_boost = (req.value / total_marks) * 100.0 if req.mode == "COHORT_BONUS" else (req.value if req.mode == "COHORT_SCALE_PCT" else 0.0)
+    exceeds_cap = req.mode in {"COHORT_BONUS", "COHORT_SCALE_PCT"} and effective_pct_boost > policy["max_cohort_moderation_pct"]
+
+    sub_res = await db.execute(
+        select(ExamSubmission).where(ExamSubmission.exam_id == exam_id, ExamSubmission.marks_obtained.is_not(None))
+    )
+    subs = sub_res.scalars().all()
+    if not subs:
+        raise HTTPException(status_code=400, detail="No graded submissions found for this exam")
+
+    before_pcts = []
+    after_pcts = []
+    affected = 0
+
+    for sub in subs:
+        raw = sub.raw_marks if sub.raw_marks is not None else sub.marks_obtained
+        curr_final = sub.marks_obtained if sub.marks_obtained is not None else raw
+        before_pcts.append((curr_final / total_marks) * 100.0)
+
+        new_mod = getattr(sub, "moderation_delta", 0.0) or 0.0
+        new_grace = getattr(sub, "grace_marks", 0.0) or 0.0
+        changed = False
+
+        if req.mode == "COHORT_BONUS":
+            new_mod = round(new_mod + req.value, 2)
+            changed = True
+        elif req.mode == "COHORT_SCALE_PCT":
+            new_mod = round(new_mod + (raw * (req.value / 100.0)), 2)
+            changed = True
+        elif req.mode == "GRACE_BORDERLINE":
+            if req.student_ids and sub.student_id not in req.student_ids:
+                pass
+            elif curr_final < pass_marks and (pass_marks - curr_final) <= req.value:
+                needed = round(pass_marks - curr_final, 2)
+                new_grace = round(new_grace + needed, 2)
+                changed = True
+
+        new_final = min(total_marks, round(raw + new_mod + new_grace, 2))
+        after_pcts.append((new_final / total_marks) * 100.0)
+        if changed:
+            affected += 1
+            if not req.preview_only and not (exceeds_cap and not is_admin):
+                if sub.raw_marks is None:
+                    sub.raw_marks = raw
+                sub.moderation_delta = new_mod
+                sub.grace_marks = new_grace
+                sub.marks_obtained = new_final
+                sub.percentage = round((new_final / total_marks) * 100.0, 2)
+                sub.moderation_reason = req.reason
+
+    before_avg = round(sum(before_pcts) / len(before_pcts), 1)
+    after_avg = round(sum(after_pcts) / len(after_pcts), 1)
+    before_pass = round((sum(1 for p in before_pcts if p >= pass_pct) / len(before_pcts)) * 100.0, 1)
+    after_pass = round((sum(1 for p in after_pcts if p >= pass_pct) / len(after_pcts)) * 100.0, 1)
+
+    if req.preview_only:
+        return {
+            "success": True,
+            "preview_only": True,
+            "requires_admin_approval": exceeds_cap and not is_admin,
+            "affected_count": affected,
+            "before_avg_pct": before_avg,
+            "after_avg_pct": after_avg,
+            "before_pass_rate": before_pass,
+            "after_pass_rate": after_pass,
+        }
+
+    if exceeds_cap and not is_admin:
+        try:
+            await create_system_notification(
+                db=db,
+                recipient_user_id=1,
+                recipient_role="admin",
+                sender_name="Dr. Hemanth Sen",
+                sender_role="exam_coordinator",
+                title=f"Moderation Cap Exceeded: {ex.subject} ({ex.class_name})",
+                message=f"Requested {req.mode.replace('_', ' ')} ({effective_pct_boost:.1f}%) exceeds policy cap ({policy['max_cohort_moderation_pct']}%). Reason: {req.reason}",
+                notification_type="MODERATION_ESCALATION",
+                priority="HIGH",
+                action_url="/admin?tab=exams",
+            )
+            await db.commit()
+        except Exception as ne:
+            logger.warning(f"Failed to dispatch moderation escalation: {ne}")
+        return {
+            "success": False,
+            "requires_admin_approval": True,
+            "message": f"Requested boost ({effective_pct_boost:.1f}%) exceeds Admin policy cap ({policy['max_cohort_moderation_pct']}%). Escalated to Principal for approval.",
+        }
+
+    ex.is_moderated = True
+    ex.moderated_at = datetime.datetime.utcnow()
+    db.add(SecurityAuditLog(
+        actor_name=identity.get("name", "Exam Coordinator"),
+        actor_role=caller_role or "exam_coordinator",
+        action_type="EXAM_MODERATION_APPLIED",
+        target_entity=f"Exam #{ex.id}: {ex.subject} ({ex.class_name})",
+        status="VERIFIED",
+        details=f"Mode: {req.mode}, Value: {req.value}, Affected: {affected}, Avg: {before_avg}% -> {after_avg}%. Reason: {req.reason}",
+    ))
+    await db.commit()
+    return {
+        "success": True,
+        "requires_admin_approval": False,
+        "affected_count": affected,
+        "before_avg_pct": before_avg,
+        "after_avg_pct": after_avg,
+        "before_pass_rate": before_pass,
+        "after_pass_rate": after_pass,
+        "message": f"Moderation applied to {affected} submission(s). Class avg: {before_avg}% → {after_avg}%.",
+    }
+
 @router.post("/hall-tickets/release", dependencies=[Depends(require_role(["exam_coordinator", "admin", "principal", "super_admin"]))])
 async def release_hall_tickets(
     series_name: Optional[str] = "Term 1 Final Examination 2026",
@@ -2491,6 +2782,7 @@ async def schedule_absentee_retest(
 
 class OcrScanRequest(BaseModel):
     image_url: Optional[str] = None
+    image_data: Optional[str] = None  # Base64 data URL from file upload
     file_name: Optional[str] = "Marks_Register_Class8B_Math.png"
     class_name: Optional[str] = "Class 8"
     section: Optional[str] = "B"
@@ -2542,7 +2834,69 @@ async def ocr_scan_marksheet(
         students_res = await db.execute(select(Student).limit(10))
         students = students_res.scalars().all()
 
-    # Pre-calibrated score assignments reflecting real school handwriting OCR
+    # Try real Gemini Multimodal Vision OCR if image_data (base64) and API key are provided
+    gemini_parsed_map: dict[str, dict] = {}
+    ocr_engine = "calibrated_fallback"
+    api_key = get_current_gemini_key()
+    raw_b64 = (req.image_data or "").strip()
+
+    if api_key and raw_b64 and len(raw_b64) > 50:
+        import httpx, re as _re
+        mime_type = "image/png"
+        clean_b64 = raw_b64
+        if "base64," in raw_b64:
+            prefix, b64_part = raw_b64.split("base64,", 1)
+            if "data:" in prefix:
+                mime_type = prefix.replace("data:", "").replace(";", "").strip() or "image/png"
+            clean_b64 = b64_part.strip()
+
+        roster_hint = ", ".join([f"Roll {s.roll_no}: {s.name}" for s in students])
+        prompt = (
+            f"You are an expert academic OCR marksheet & answer-paper evaluator for {exam.title} "
+            f"(Subject: {exam.subject}, Max Marks: {exam.total_marks}).\n"
+            f"Class Roster: {roster_hint}\n"
+            "Extract every student row or answer-paper score visible in the uploaded document.\n"
+            "Return STRICT JSON ONLY with this schema:\n"
+            '{"entries": [{"roll_no": "14", "student_name": "Name", "marks_obtained": 52.0, '
+            '"confidence": 0.95, "feedback": "Concise pedagogical remark or error noted"}]}'
+        )
+        try:
+            model = get_current_gemini_model()
+            gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+            payload = {
+                "contents": [{
+                    "parts": [
+                        {"text": prompt},
+                        {"inline_data": {"mime_type": mime_type, "data": clean_b64}},
+                    ]
+                }],
+                "generationConfig": {"temperature": 0.1, "response_mime_type": "application/json"},
+            }
+            async with httpx.AsyncClient(timeout=45.0) as client:
+                resp = await client.post(gemini_url, headers={"Content-Type": "application/json"}, json=payload)
+                if resp.status_code == 200:
+                    raw_text = resp.json().get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "")
+                    clean_json = _re.sub(r"^```(?:json)?\s*", "", raw_text.strip(), flags=_re.MULTILINE)
+                    clean_json = _re.sub(r"\s*```$", "", clean_json.strip(), flags=_re.MULTILINE)
+                    parsed_obj = json.loads(clean_json)
+                    for entry in parsed_obj.get("entries", []):
+                        rno = str(entry.get("roll_no", "")).strip()
+                        sname = str(entry.get("student_name", "")).strip().lower()
+                        val = {
+                            "marks": float(entry.get("marks_obtained", 0.0)),
+                            "confidence": float(entry.get("confidence", 0.92)),
+                            "feedback": str(entry.get("feedback", "Extracted via Gemini Vision OCR.")),
+                        }
+                        if rno:
+                            gemini_parsed_map[rno] = val
+                        if sname:
+                            gemini_parsed_map[sname] = val
+                    if gemini_parsed_map:
+                        ocr_engine = "gemini_vision_live"
+        except Exception as ge:
+            print(f"Gemini Vision OCR warning: {ge}")
+
+    # Pre-calibrated fallback scores when no uploaded image is provided
     calibrated_scores = {
         "14": {"marks": 52.0, "confidence": 0.96, "feedback": "Drops minus sign in Q7; steps neat in section B."},
         "15": {"marks": 64.0, "confidence": 0.91, "feedback": "Middle term splitting error in Q12."},
@@ -2558,11 +2912,15 @@ async def ocr_scan_marksheet(
     remedial_flagged_count = 0
 
     for st in students:
-        info = calibrated_scores.get(st.roll_no, {
-            "marks": round(55.0 + (st.id * 7) % 40, 1),
-            "confidence": 0.92,
-            "feedback": "Evaluated via Gemini OCR parser."
-        })
+        info = (
+            gemini_parsed_map.get(str(st.roll_no).strip())
+            or gemini_parsed_map.get(st.name.strip().lower())
+            or calibrated_scores.get(st.roll_no, {
+                "marks": round(55.0 + (st.id * 7) % 40, 1),
+                "confidence": 0.92,
+                "feedback": "Evaluated via Gemini OCR parser."
+            })
+        )
         marks = min(float(info["marks"]), float(exam.total_marks))
         pct = round((marks / exam.total_marks) * 100, 1)
         is_remedial = pct <= exam.remedial_threshold_pct
@@ -2586,7 +2944,8 @@ async def ocr_scan_marksheet(
 
     return {
         "success": True,
-        "message": f"AI OCR Scanner parsed {len(scanned_results)} entries from {req.file_name}. {remedial_flagged_count} students flagged for remedial focus.",
+        "ocr_engine": ocr_engine,
+        "message": f"AI OCR Scanner ({ocr_engine}) parsed {len(scanned_results)} entries from {req.file_name}. {remedial_flagged_count} students flagged for remedial focus.",
         "exam_title": exam.title,
         "total_marks": exam.total_marks,
         "scanned_file_name": req.file_name,
@@ -2838,7 +3197,18 @@ async def list_report_cards(
             "is_on_hold": is_held,
             "hold_reason": hold_reason
         })
-    return {"success": True, "report_cards": out}
+    from app.models.models import CurriculumGradeSchema
+    cur_res = await db.execute(select(CurriculumGradeSchema).where(CurriculumGradeSchema.is_active == True))
+    active_cur = cur_res.scalars().first()
+    active_curriculum = (
+        {
+            "board_code": active_cur.board_code,
+            "board_name": active_cur.board_name,
+            "grading_rules": json.loads(active_cur.grading_rules_json or "[]"),
+        }
+        if active_cur else {"board_code": "CBSE", "board_name": "CBSE (9-Point Grading Scale)", "grading_rules": []}
+    )
+    return {"success": True, "active_curriculum": active_curriculum, "report_cards": out}
 
 @router.post("/report-cards/generate-batch", dependencies=[Depends(require_role(["exam_coordinator", "admin", "principal", "super_admin"]))])
 async def generate_batch_report_cards(
@@ -2884,15 +3254,33 @@ async def generate_batch_report_cards(
                 detail=f"Cannot generate batch report cards: {len(unsealed)} subject(s) are pending teacher submission/lock: [{pending_names}]. All subjects must be sealed before compiling report cards."
             )
 
-    def to_grade(p):
+    policy = await _resolve_grading_policy(db, req.class_name)
+    pass_pct = float(policy["pass_percentage"])
+    scheme = policy["grading_scheme"]
+
+    def to_grade(p: float) -> str:
+        if p < pass_pct:
+            if scheme == "LETTER_A_F":
+                return "F"
+            if scheme == "PERCENTAGE_ONLY":
+                return "FAIL"
+            return "E"
+        if scheme == "PERCENTAGE_ONLY":
+            return f"{round(p, 1)}%"
+        if scheme == "LETTER_A_F":
+            if p >= 90: return "A+"
+            if p >= 80: return "A"
+            if p >= 70: return "B"
+            if p >= 60: return "C"
+            return "D"
+        # Default CBSE_A1_E
         if p >= 91: return "A1"
         if p >= 81: return "A2"
         if p >= 71: return "B1"
         if p >= 61: return "B2"
         if p >= 51: return "C1"
         if p >= 41: return "C2"
-        if p >= 33: return "D"
-        return "E"
+        return "D"
 
     generated_cards = []
     for st in students:
@@ -2913,25 +3301,37 @@ async def generate_batch_report_cards(
 
                 if sub and sub.marks_obtained is not None and sub.status != "absent":
                     score = float(sub.marks_obtained)
+                    raw_score = float(sub.raw_marks) if getattr(sub, "raw_marks", None) is not None else score
+                    mod_delta = float(getattr(sub, "moderation_delta", 0.0) or 0.0)
+                    grace_m = float(getattr(sub, "grace_marks", 0.0) or 0.0)
                     pct = sub.percentage if sub.percentage is not None else round((score / ex.total_marks) * 100, 1)
                     grade = to_grade(pct)
-                    is_rem = (pct <= ex.remedial_threshold_pct)
+                    is_passing = pct >= pass_pct
+                    is_rem = (not is_passing) or (pct <= ex.remedial_threshold_pct)
                     remarks = "Enrolled in 1-Week Remedial sprint." if is_rem else "Strong conceptual grasp."
                     if is_rem:
                         remedial_subjects.append(ex.subject)
                     is_absent = False
                 elif sub and sub.status == "absent":
                     score = 0.0
+                    raw_score = 0.0
+                    mod_delta = 0.0
+                    grace_m = 0.0
                     pct = 0.0
                     grade = "AB"
+                    is_passing = False
                     remarks = "Absent - Medical / Exemption. Eligible for Supplementary Retest."
                     is_rem = True
                     remedial_subjects.append(f"{ex.subject} (Absent)")
                     is_absent = True
                 else:
                     score = 0.0
+                    raw_score = 0.0
+                    mod_delta = 0.0
+                    grace_m = 0.0
                     pct = 0.0
                     grade = "AB"
+                    is_passing = False
                     remarks = "Unsubmitted / Missing Exam Paper. Retest Required."
                     is_rem = True
                     remedial_subjects.append(f"{ex.subject} (Unsubmitted)")
@@ -2939,8 +3339,13 @@ async def generate_batch_report_cards(
 
                 grades_grid[ex.subject] = {
                     "score": score,
+                    "raw_score": raw_score,
+                    "moderation_delta": mod_delta,
+                    "grace_marks": grace_m,
                     "max": ex.total_marks,
                     "grade": grade,
+                    "is_passing": is_passing,
+                    "pass_percentage": pass_pct,
                     "remedial_flag": is_rem,
                     "remarks": remarks,
                     "is_absent": is_absent
@@ -3838,11 +4243,14 @@ async def execute_proctor_action(
         msg = f"Examination canvas paused for {cand.student_name}. Timer locked."
 
     elif action_upper in ("RESUME", "PARDON", "RESET"):
+        prev_strikes = cand.strikes
         cand.is_paused = False
         cand.strikes = 0
-        cand.suspicion_score = 0.0
         cand.status = "normal"
         cand.is_disqualified = False
+        audit_event.invigilator_notes = (
+            f"{req.reason or 'Teacher accepted explanation & resumed exam'} (Prior strikes preserved in audit log: {prev_strikes})"
+        )
         msg = f"Examination canvas pardoned and resumed for {cand.student_name}."
 
     elif action_upper in ("STUDENT_JOINED", "JOIN", "CONNECT"):
@@ -4050,9 +4458,6 @@ async def record_candidate_telemetry(
 
     res = await db.execute(select(ExamCandidateAttempt).where(or_(ExamCandidateAttempt.id == candidate_id, ExamCandidateAttempt.student_id == candidate_id)))
     cand = res.scalars().first()
-    if not cand:
-        res_any = await db.execute(select(ExamCandidateAttempt).order_by(ExamCandidateAttempt.id.asc()))
-        cand = res_any.scalars().first()
 
     if not cand:
 
@@ -4140,7 +4545,7 @@ async def record_candidate_telemetry(
 
         suspicion_increment=suspicion_bump,
 
-        invigilator_notes=req.details or f"Edge YOLO detected {req.anomaly_type} (confidence={req.confidence})"
+        invigilator_notes=req.details or f"MediaPipe Vision detected {req.anomaly_type} (confidence={req.confidence})"
 
     )
 
@@ -4552,14 +4957,172 @@ async def author_and_schedule_exam(
 
 
 class DossierVerdictRequest(BaseModel):
-
     verdict: str  # APPROVED, PENALIZED, DISQUALIFIED
-
     penalty_marks: Optional[float] = 0.0
-
     notes: Optional[str] = None
-
     evaluator_name: Optional[str] = "Mrs. Ananya Verma"
+
+
+class StudentExplanationRequest(BaseModel):
+    explanation: str
+    student_name: Optional[str] = None
+
+
+@router.post("/candidates/{candidate_id}/explain")
+async def submit_student_proctor_explanation(
+    candidate_id: int,
+    req: StudentExplanationRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Paused/suspended student submits an explanation to the invigilating teacher for Resume vs Evict decision."""
+    from app.models.models import ExamCandidateAttempt, ProctorAuditEvent
+    cand = (await db.execute(select(ExamCandidateAttempt).where(ExamCandidateAttempt.id == candidate_id))).scalars().first()
+    if not cand:
+        raise HTTPException(status_code=404, detail="Candidate attempt not found")
+    clean_text = (req.explanation or "").strip()
+    if not clean_text:
+        raise HTTPException(status_code=400, detail="Explanation text is required.")
+
+    evt = ProctorAuditEvent(
+        candidate_id=cand.id,
+        candidate_name=cand.student_name,
+        roll_no=cand.roll_no,
+        room_id=cand.livekit_room_id or "VIRTUAL-EXAM-HALL-A",
+        event_type="STUDENT_EXPLANATION",
+        invigilator_notes=clean_text,
+    )
+    db.add(evt)
+    await db.commit()
+
+    try:
+        await create_system_notification(
+            db=db,
+            recipient_role="teacher",
+            sender_name=req.student_name or cand.student_name,
+            sender_role="student",
+            title=f"Exam Pause Explanation: {cand.student_name}",
+            message=f"{cand.student_name} submitted an explanation for 3-strike pause: \"{clean_text}\". Review to Resume or Evict.",
+            notification_type="PROCTOR_EXPLANATION_SUBMITTED",
+            priority="URGENT",
+            action_url="/teacher",
+            metadata_dict={"candidate_id": cand.id, "student_id": cand.student_id},
+        )
+    except Exception:
+        pass
+
+    return {"success": True, "message": "Explanation submitted to invigilator for review."}
+
+
+@router.get("/students/{student_id}/proctor-analysis-sheet")
+async def get_student_ptm_proctor_analysis_sheet(
+    student_id: int,
+    db: AsyncSession = Depends(get_db),
+):
+    """PTM-ready Exam Proctoring Analysis Sheet aggregating mistake counts, explanations, and verdicts for a student."""
+    from app.models.models import ExamCandidateAttempt, ProctorAuditEvent
+    cands = (
+        await db.execute(
+            select(ExamCandidateAttempt)
+            .where(ExamCandidateAttempt.student_id == student_id)
+            .order_by(ExamCandidateAttempt.id.desc())
+        )
+    ).scalars().all()
+
+    if not cands:
+        return {
+            "student_id": student_id,
+            "has_attempts": False,
+            "credibility_index": 100.0,
+            "total_violations": 0,
+            "mistake_breakdown": {},
+            "student_explanations": [],
+            "verdicts": [],
+            "timeline": [],
+        }
+
+    cand_ids = [c.id for c in cands]
+    events = (
+        await db.execute(
+            select(ProctorAuditEvent)
+            .where(ProctorAuditEvent.candidate_id.in_(cand_ids))
+            .order_by(ProctorAuditEvent.logged_at.desc())
+        )
+    ).scalars().all()
+
+    breakdown = {
+        "Head Turn / Gaze Drift": 0,
+        "Left Chair / Absent": 0,
+        "Mobile Phone": 0,
+        "Multiple Persons": 0,
+        "Book / Printed Material": 0,
+        "Tab Switch": 0,
+        "Audio / Other Anomaly": 0,
+    }
+    explanations = []
+    verdicts = []
+    total_violations = 0
+
+    for ev in events:
+        et = (ev.event_type or "").upper()
+        notes_l = (ev.invigilator_notes or "").lower()
+        if et == "STUDENT_EXPLANATION":
+            explanations.append({
+                "text": ev.invigilator_notes,
+                "logged_at": ev.logged_at.isoformat() if ev.logged_at else None,
+            })
+            continue
+        if et in ("RESUME", "PARDON", "EVICT", "PAUSE"):
+            verdicts.append({
+                "action": et,
+                "notes": ev.invigilator_notes,
+                "logged_at": ev.logged_at.isoformat() if ev.logged_at else None,
+            })
+            continue
+        if et in ("STUDENT_JOINED", "JOIN", "CONNECT"):
+            continue
+
+        total_violations += 1
+        if "gaze" in et.lower() or "gaze" in notes_l or "head" in notes_l:
+            breakdown["Head Turn / Gaze Drift"] += 1
+        elif "absent" in et.lower() or "chair" in notes_l or "absent" in notes_l:
+            breakdown["Left Chair / Absent"] += 1
+        elif "phone" in et.lower() or "phone" in notes_l:
+            breakdown["Mobile Phone"] += 1
+        elif "multiple" in et.lower() or "person" in notes_l or "face" in notes_l:
+            breakdown["Multiple Persons"] += 1
+        elif "book" in et.lower() or "book" in notes_l or "printed" in notes_l:
+            breakdown["Book / Printed Material"] += 1
+        elif "tab" in et.lower() or "tab" in notes_l:
+            breakdown["Tab Switch"] += 1
+        else:
+            breakdown["Audio / Other Anomaly"] += 1
+
+    latest = cands[0]
+    credibility = max(5.0, round(100.0 - float(latest.suspicion_score or 0.0), 1))
+
+    return {
+        "student_id": student_id,
+        "student_name": latest.student_name,
+        "subject": latest.subject,
+        "has_attempts": True,
+        "is_paused": bool(latest.is_paused),
+        "is_disqualified": bool(latest.is_disqualified),
+        "credibility_index": credibility,
+        "total_violations": total_violations,
+        "mistake_breakdown": breakdown,
+        "student_explanations": explanations,
+        "verdicts": verdicts,
+        "timeline": [
+            {
+                "id": e.id,
+                "event_type": e.event_type,
+                "notes": e.invigilator_notes,
+                "strike_assigned": bool(e.strike_assigned),
+                "logged_at": e.logged_at.isoformat() if e.logged_at else None,
+            }
+            for e in events[:30]
+        ],
+    }
 
 
 

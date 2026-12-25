@@ -6,11 +6,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, and_, or_
 
+from pydantic import BaseModel
 from app.core.database import get_db
-from app.core.rbac import require_role
+from app.core.rbac import require_role, resolve_caller_identity
 from app.models.models import (
     CurriculumPacing, PTMEvent, PTMSlot, ExamSyncRequest, StaffMember, SecurityAuditLog,
-    StudentPortfolio, Student, ExamSchedule
+    StudentPortfolio, Student, ExamSchedule, StudyMaterial, TimetableSlot
 )
 from app.schemas.schemas import (
     ExamSyncCreateRequest, ExamSyncResolveRequest, ExamSyncResponse,
@@ -675,4 +676,507 @@ async def verify_portfolio_item(
         "message": f"Portfolio entry '{item.title}' verified successfully.",
         "item": item
     }
+
+
+class StudyMaterialCreate(BaseModel):
+    board_code: str = "CBSE"
+    class_name: str = "Class 8"
+    section: str = "ALL"
+    subject: str
+    unit_number: int = 1
+    chapter_title: str
+    title: str
+    material_type: str = "CLASS_NOTES"
+    file_url: str
+    description: Optional[str] = None
+
+
+def _serialize_material(m: StudyMaterial) -> dict:
+    return {
+        "id": m.id,
+        "board_code": m.board_code,
+        "class_name": m.class_name,
+        "section": m.section,
+        "subject": m.subject,
+        "unit_number": m.unit_number,
+        "chapter_title": m.chapter_title,
+        "title": m.title,
+        "material_type": m.material_type,
+        "file_url": m.file_url,
+        "description": m.description,
+        "uploaded_by_name": m.uploaded_by_name,
+        "uploaded_by_role": m.uploaded_by_role,
+        "is_verified_by_academic": bool(m.is_verified_by_academic),
+        "created_at": _to_utc_iso(m.created_at),
+    }
+
+
+async def list_study_materials(
+    db: AsyncSession,
+    class_name: Optional[str] = None,
+    subject: Optional[str] = None,
+    verified_only: bool = False,
+):
+    res = await db.execute(select(StudyMaterial).order_by(StudyMaterial.subject.asc(), StudyMaterial.unit_number.asc(), StudyMaterial.id.desc()))
+    rows = res.scalars().all()
+    if not rows:
+        defaults = [
+            StudyMaterial(
+                board_code="CBSE", class_name="Class 8", section="ALL", subject="Mathematics",
+                unit_number=2, chapter_title="Linear Equations in One Variable",
+                title="NCERT Ch-2 Solved Examples & Formula Sheet",
+                material_type="CLASS_NOTES",
+                file_url="https://ncert.nic.in/textbook/pdf/hemh102.pdf",
+                description="Step-by-step transposition methods and word problem templates.",
+                uploaded_by_name="Mrs. Ananya Verma", uploaded_by_role="teacher", is_verified_by_academic=True,
+            ),
+            StudyMaterial(
+                board_code="CBSE", class_name="Class 8", section="ALL", subject="Science",
+                unit_number=4, chapter_title="Force and Pressure",
+                title="Force, Friction & Atmospheric Pressure Revision Deck",
+                material_type="SLIDES",
+                file_url="https://ncert.nic.in/textbook/pdf/hesc111.pdf",
+                description="Annotated diagrams with numerical practice problems.",
+                uploaded_by_name="Dr. K. Raman", uploaded_by_role="teacher", is_verified_by_academic=True,
+            ),
+            StudyMaterial(
+                board_code="CBSE", class_name="Class 8", section="ALL", subject="English",
+                unit_number=1, chapter_title="Grammar & Comprehension",
+                title="Active-Passive Voice & Formal Letter Formats",
+                material_type="WORKSHEET",
+                file_url="https://ncert.nic.in/textbook/pdf/hehd101.pdf",
+                description="CBSE term practice worksheet with marking scheme.",
+                uploaded_by_name="Prof. Rajeshwari Nair", uploaded_by_role="academic_coordinator", is_verified_by_academic=True,
+            ),
+        ]
+        db.add_all(defaults)
+        await db.commit()
+        res = await db.execute(select(StudyMaterial).order_by(StudyMaterial.subject.asc(), StudyMaterial.unit_number.asc(), StudyMaterial.id.desc()))
+        rows = res.scalars().all()
+
+    filtered = []
+    for m in rows:
+        if class_name and class_name != "ALL" and m.class_name != class_name:
+            continue
+        if subject and subject != "ALL" and m.subject.lower() != subject.lower():
+            continue
+        if verified_only and not m.is_verified_by_academic:
+            continue
+        filtered.append(_serialize_material(m))
+    return filtered
+
+
+@router.get("/materials")
+async def get_academic_materials(
+    class_name: Optional[str] = Query(None),
+    subject: Optional[str] = Query(None),
+    verified_only: bool = Query(False),
+    db: AsyncSession = Depends(get_db),
+):
+    return await list_study_materials(db, class_name=class_name, subject=subject, verified_only=verified_only)
+
+
+@router.post("/materials", status_code=status.HTTP_201_CREATED)
+async def create_study_material(
+    req: StudyMaterialCreate,
+    identity: dict = Depends(resolve_caller_identity),
+    db: AsyncSession = Depends(get_db),
+):
+    role = (identity.get("role") or "teacher").lower()
+    uploader = identity.get("name") or ("Academic Coordinator" if role == "academic_coordinator" else "Subject Faculty")
+    is_auto_verified = role in ("academic_coordinator", "admin", "principal", "super_admin")
+
+    item = StudyMaterial(
+        board_code=req.board_code.strip().upper(),
+        class_name=req.class_name.strip(),
+        section=req.section.strip() or "ALL",
+        subject=req.subject.strip(),
+        unit_number=req.unit_number,
+        chapter_title=req.chapter_title.strip(),
+        title=req.title.strip(),
+        material_type=req.material_type.strip().upper(),
+        file_url=req.file_url.strip(),
+        description=(req.description or "").strip() or None,
+        uploaded_by_name=uploader,
+        uploaded_by_role=role,
+        is_verified_by_academic=is_auto_verified,
+    )
+    db.add(item)
+    await db.commit()
+    await db.refresh(item)
+
+    try:
+        if not is_auto_verified:
+            await create_system_notification(
+                db=db,
+                recipient_role="academic_coordinator",
+                sender_name=uploader,
+                sender_role=role,
+                title=f"New Study Material Pending Verification: {item.subject} (Unit {item.unit_number})",
+                message=f"{uploader} uploaded '{item.title}' for {item.class_name} ({item.chapter_title}).",
+                notification_type="STUDY_MATERIAL_SUBMITTED",
+                priority="NORMAL",
+                action_url="/academic_coordinator",
+                metadata_dict={"material_id": item.id},
+            )
+        else:
+            await create_system_notification(
+                db=db,
+                recipient_role="student",
+                sender_name=uploader,
+                sender_role=role,
+                title=f"New Study Material Published: {item.subject} · {item.chapter_title}",
+                message=f"'{item.title}' is now available in your Study Materials vault.",
+                notification_type="STUDY_MATERIAL_PUBLISHED",
+                priority="NORMAL",
+                action_url="/student",
+                metadata_dict={"material_id": item.id},
+            )
+    except Exception as ne:
+        logger.warning(f"Failed to dispatch study material notification: {ne}")
+
+    return _serialize_material(item)
+
+
+@router.post("/materials/{material_id}/verify")
+async def verify_and_broadcast_material(
+    material_id: int,
+    broadcast_all_sections: bool = Query(True),
+    actor_role: str = Depends(require_role(["academic_coordinator", "admin", "principal", "super_admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    item = await db.get(StudyMaterial, material_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Study material not found")
+
+    item.is_verified_by_academic = True
+    if broadcast_all_sections:
+        item.section = "ALL"
+    await db.commit()
+    await db.refresh(item)
+
+    try:
+        await create_system_notification(
+            db=db,
+            recipient_role="student",
+            sender_name="Academic Coordinator",
+            sender_role=actor_role,
+            title=f"Verified Notes Available: {item.subject} (Unit {item.unit_number})",
+            message=f"'{item.title}' ({item.chapter_title}) has been verified & published for {item.class_name}.",
+            notification_type="STUDY_MATERIAL_PUBLISHED",
+            priority="NORMAL",
+            action_url="/student",
+            metadata_dict={"material_id": item.id},
+        )
+    except Exception as ne:
+        logger.warning(f"Failed to notify student on material verification: {ne}")
+
+    return {"success": True, "item": _serialize_material(item)}
+
+
+@router.delete("/materials/{material_id}")
+async def delete_study_material(material_id: int, db: AsyncSession = Depends(get_db)):
+    item = await db.get(StudyMaterial, material_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Study material not found")
+    await db.delete(item)
+    await db.commit()
+    return {"success": True, "deleted_id": material_id}
+
+
+# =========================================================================
+# MASTER TIMETABLE & 0-CLASH ENGINE (Academic Coordinator)
+# =========================================================================
+
+_PERIOD_TIMES = {
+    1: "08:30 – 09:15",
+    2: "09:20 – 10:05",
+    3: "10:25 – 11:10",
+    4: "11:15 – 12:00",
+    5: "12:45 – 01:30",
+    6: "01:35 – 02:20",
+}
+
+
+class TimetableSlotUpsert(BaseModel):
+    class_name: str
+    weekday: str
+    period_number: int
+    time_range: Optional[str] = None
+    subject: str
+    teacher_name: str
+    room: str = "Room 204"
+    status: str = "Draft"
+
+
+def _serialize_tt_slot(s: TimetableSlot) -> dict:
+    return {
+        "id": s.id,
+        "class_name": s.class_name,
+        "weekday": s.weekday,
+        "period_number": s.period_number,
+        "period_label": s.period_label,
+        "time_range": s.time_range,
+        "subject": s.subject,
+        "teacher_name": s.teacher_name,
+        "room": s.room,
+        "status": s.status,
+    }
+
+
+async def ensure_default_timetable_slots(db: AsyncSession):
+    res = await db.execute(select(TimetableSlot.id).limit(1))
+    if res.first():
+        return
+    # Seed clash-free baseline for Class 8-B, Class 8-A, and Class 9-A
+    seed_rows = [
+        # Monday (zero teacher or room overlap across classes)
+        ("Class 8-B", "Monday", 1, "English", "Ms. Sunitha Rao", "Room 204"),
+        ("Class 8-B", "Monday", 2, "Physics", "Dr. K. Raman", "Physics Lab"),
+        ("Class 8-B", "Monday", 3, "Mathematics", "Mrs. Ananya Verma", "Room 204"),
+        ("Class 8-B", "Monday", 4, "Chemistry", "Mrs. S. Sen", "Chem Lab"),
+        ("Class 8-B", "Monday", 5, "History & Civics", "Mrs. Kalyani Murthy", "Room 204"),
+        ("Class 8-B", "Monday", 6, "Physical Education", "Coach Anil", "Sports Ground"),
+
+        ("Class 8-A", "Monday", 1, "Mathematics", "Mrs. Ananya Verma", "Room 201"),
+        ("Class 8-A", "Monday", 2, "English", "Ms. Sunitha Rao", "Room 201"),
+        ("Class 8-A", "Monday", 3, "Physics", "Dr. K. Raman", "Room 201"),
+        ("Class 8-A", "Monday", 4, "Biology", "Dr. Shalini Gupta", "Bio Lab"),
+        ("Class 8-A", "Monday", 5, "Computer Science", "Mr. Nair", "CS Lab 1"),
+
+        ("Class 9-A", "Monday", 1, "Chemistry", "Mrs. S. Sen", "Room 301"),
+        ("Class 9-A", "Monday", 2, "Biology", "Dr. Shalini Gupta", "Room 301"),
+        ("Class 9-A", "Monday", 3, "History & Civics", "Mrs. Kalyani Murthy", "Room 301"),
+        ("Class 9-A", "Monday", 4, "Mathematics", "Mrs. Ananya Verma", "Room 301"),
+        ("Class 9-A", "Monday", 5, "English", "Ms. Sunitha Rao", "Room 301"),
+
+        # Tuesday
+        ("Class 8-B", "Tuesday", 1, "Mathematics", "Mrs. Ananya Verma", "Room 204"),
+        ("Class 8-B", "Tuesday", 2, "Biology", "Dr. Shalini Gupta", "Bio Lab"),
+        ("Class 8-B", "Tuesday", 3, "English", "Ms. Sunitha Rao", "Room 204"),
+        ("Class 8-B", "Tuesday", 4, "Geography", "Mrs. Kalyani Murthy", "Room 204"),
+        ("Class 8-B", "Tuesday", 5, "Computer Science", "Mr. Nair", "CS Lab 1"),
+
+        # Wednesday
+        ("Class 8-B", "Wednesday", 1, "Physics", "Dr. K. Raman", "Room 204"),
+        ("Class 8-B", "Wednesday", 2, "Chemistry", "Mrs. S. Sen", "Chem Lab"),
+        ("Class 8-B", "Wednesday", 3, "Mathematics", "Mrs. Ananya Verma", "Room 204"),
+        ("Class 8-B", "Wednesday", 4, "Computer Science", "Mr. Nair", "CS Lab 1"),
+        ("Class 8-B", "Wednesday", 5, "Social Science", "Mrs. Kalyani Murthy", "Room 204"),
+
+        # Thursday
+        ("Class 8-B", "Thursday", 1, "Mathematics", "Mrs. Ananya Verma", "Room 204"),
+        ("Class 8-B", "Thursday", 2, "English", "Ms. Sunitha Rao", "Room 204"),
+        ("Class 8-B", "Thursday", 3, "Biology Lab", "Dr. Shalini Gupta", "Bio Lab"),
+        ("Class 8-B", "Thursday", 4, "Physics Lab", "Dr. K. Raman", "Physics Lab"),
+
+        # Friday
+        ("Class 8-B", "Friday", 1, "Chemistry Lab", "Mrs. S. Sen", "Chem Lab"),
+        ("Class 8-B", "Friday", 2, "Mathematics", "Mrs. Ananya Verma", "Room 204"),
+        ("Class 8-B", "Friday", 3, "Robotics & STEM", "Mr. Nair", "STEM Lab"),
+        ("Class 8-B", "Friday", 4, "History & Civics", "Mrs. Kalyani Murthy", "Room 204"),
+
+        # Saturday (Half Day)
+        ("Class 8-B", "Saturday", 1, "Mathematics Problem Solving", "Mrs. Ananya Verma", "Room 204"),
+        ("Class 8-B", "Saturday", 2, "Science Olympiad Prep", "Dr. K. Raman", "Room 204"),
+        ("Class 8-B", "Saturday", 3, "Coding & AI Club", "Mr. Nair", "CS Lab 1"),
+    ]
+    for cls, day, pnum, subj, tname, rm in seed_rows:
+        db.add(TimetableSlot(
+            class_name=cls,
+            weekday=day,
+            period_number=pnum,
+            period_label=f"P{pnum}",
+            time_range=_PERIOD_TIMES.get(pnum, "08:30 – 09:15"),
+            subject=subj,
+            teacher_name=tname,
+            room=rm,
+            status="Published",
+        ))
+    await db.commit()
+
+
+def _detect_clashes(slots: list[TimetableSlot]) -> list[str]:
+    teacher_seen = {}
+    room_seen = {}
+    clashes = []
+    for s in slots:
+        t_key = (s.weekday, s.period_number, s.teacher_name.strip().lower())
+        if t_key in teacher_seen and teacher_seen[t_key] != s.class_name:
+            clashes.append(f"Teacher Clash on {s.weekday} P{s.period_number}: {s.teacher_name} booked in {teacher_seen[t_key]} & {s.class_name}")
+        else:
+            teacher_seen[t_key] = s.class_name
+
+        rm_clean = s.room.strip().lower()
+        if rm_clean not in ("staff room", "sports ground", "faculty lounge"):
+            r_key = (s.weekday, s.period_number, rm_clean)
+            if r_key in room_seen and room_seen[r_key] != s.class_name:
+                clashes.append(f"Room Clash on {s.weekday} P{s.period_number}: {s.room} booked in {room_seen[r_key]} & {s.class_name}")
+            else:
+                room_seen[r_key] = s.class_name
+    return clashes
+
+
+@router.get("/timetable")
+async def get_academic_timetable(
+    class_name: Optional[str] = Query(None),
+    teacher_name: Optional[str] = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    await ensure_default_timetable_slots(db)
+    all_res = await db.execute(select(TimetableSlot).order_by(TimetableSlot.weekday.asc(), TimetableSlot.period_number.asc()))
+    all_slots = all_res.scalars().all()
+    clashes = _detect_clashes(all_slots)
+
+    filtered = []
+    for s in all_slots:
+        if class_name and class_name != "ALL" and s.class_name != class_name:
+            continue
+        if teacher_name and s.teacher_name.lower() != teacher_name.lower():
+            continue
+        filtered.append(_serialize_tt_slot(s))
+
+    return {
+        "slots": filtered,
+        "clashes": clashes,
+        "clash_count": len(clashes),
+        "draft_count": sum(1 for s in all_slots if s.status == "Draft"),
+    }
+
+
+@router.post("/timetable/slots")
+async def upsert_timetable_slot(
+    req: TimetableSlotUpsert,
+    actor_role: str = Depends(require_role(["academic_coordinator", "admin", "principal", "super_admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    await ensure_default_timetable_slots(db)
+    # 1. Hard Teacher Clash Guard
+    t_res = await db.execute(
+        select(TimetableSlot).where(
+            TimetableSlot.weekday == req.weekday,
+            TimetableSlot.period_number == req.period_number,
+            func.lower(TimetableSlot.teacher_name) == req.teacher_name.strip().lower(),
+            TimetableSlot.class_name != req.class_name.strip(),
+        )
+    )
+    teacher_clash = t_res.scalars().first()
+    if teacher_clash:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Teacher Clash: {req.teacher_name} is already assigned to {teacher_clash.class_name} on {req.weekday} P{req.period_number}.",
+        )
+
+    # 2. Hard Room / Lab Clash Guard
+    rm_clean = req.room.strip().lower()
+    if rm_clean not in ("staff room", "sports ground", "faculty lounge"):
+        r_res = await db.execute(
+            select(TimetableSlot).where(
+                TimetableSlot.weekday == req.weekday,
+                TimetableSlot.period_number == req.period_number,
+                func.lower(TimetableSlot.room) == rm_clean,
+                TimetableSlot.class_name != req.class_name.strip(),
+            )
+        )
+        room_clash = r_res.scalars().first()
+        if room_clash:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Room Clash: {req.room} is already booked by {room_clash.class_name} on {req.weekday} P{req.period_number}.",
+            )
+
+    # 3. Upsert slot for (class_name, weekday, period_number)
+    existing_res = await db.execute(
+        select(TimetableSlot).where(
+            TimetableSlot.class_name == req.class_name.strip(),
+            TimetableSlot.weekday == req.weekday,
+            TimetableSlot.period_number == req.period_number,
+        )
+    )
+    slot = existing_res.scalars().first()
+    t_range = req.time_range or _PERIOD_TIMES.get(req.period_number, "08:30 – 09:15")
+    if slot:
+        slot.subject = req.subject.strip()
+        slot.teacher_name = req.teacher_name.strip()
+        slot.room = req.room.strip()
+        slot.time_range = t_range
+        slot.status = req.status or "Draft"
+    else:
+        slot = TimetableSlot(
+            class_name=req.class_name.strip(),
+            weekday=req.weekday,
+            period_number=req.period_number,
+            period_label=f"P{req.period_number}",
+            time_range=t_range,
+            subject=req.subject.strip(),
+            teacher_name=req.teacher_name.strip(),
+            room=req.room.strip(),
+            status=req.status or "Draft",
+        )
+        db.add(slot)
+
+    await db.commit()
+    await db.refresh(slot)
+    return {"success": True, "slot": _serialize_tt_slot(slot)}
+
+
+@router.post("/timetable/publish")
+async def publish_master_timetable(
+    actor_role: str = Depends(require_role(["academic_coordinator", "admin", "principal", "super_admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    await ensure_default_timetable_slots(db)
+    all_res = await db.execute(select(TimetableSlot))
+    all_slots = all_res.scalars().all()
+    clashes = _detect_clashes(all_slots)
+    if clashes:
+        raise HTTPException(status_code=409, detail=f"Cannot publish timetable with {len(clashes)} conflict(s): {clashes[0]}")
+
+    promoted = 0
+    for s in all_slots:
+        if s.status != "Published":
+            s.status = "Published"
+            promoted += 1
+
+    db.add(SecurityAuditLog(
+        actor_name="Academic Coordinator",
+        actor_role=actor_role,
+        action_type="TIMETABLE_PUBLISHED",
+        target_entity=f"Master Timetable ({len(all_slots)} slots)",
+        status="VERIFIED",
+        details=f"Published Master Timetable with 0 clashes ({promoted} draft slots promoted).",
+    ))
+    await db.commit()
+
+    for target_role, url in [("student", "/student"), ("parent", "/parent"), ("teacher", "/teacher")]:
+        try:
+            await create_system_notification(
+                db=db,
+                recipient_role=target_role,
+                sender_name="Academic Coordinator",
+                sender_role=actor_role,
+                title="Master Timetable Updated & Published",
+                message="The clash-free class & faculty timetable has been published by the Academic Coordinator.",
+                notification_type="TIMETABLE_PUBLISHED",
+                priority="NORMAL",
+                action_url=url,
+            )
+        except Exception as ne:
+            logger.warning(f"Failed to notify {target_role} on timetable publish: {ne}")
+
+    return {"success": True, "published_slots": len(all_slots), "promoted_drafts": promoted, "clash_count": 0}
+
+
+@router.delete("/timetable/slots/{slot_id}")
+async def delete_timetable_slot(
+    slot_id: int,
+    actor_role: str = Depends(require_role(["academic_coordinator", "admin", "principal", "super_admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    slot = await db.get(TimetableSlot, slot_id)
+    if not slot:
+        raise HTTPException(status_code=404, detail="Timetable slot not found")
+    await db.delete(slot)
+    await db.commit()
+    return {"success": True, "deleted_id": slot_id}
 

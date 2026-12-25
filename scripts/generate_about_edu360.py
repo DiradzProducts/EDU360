@@ -151,7 +151,7 @@ def generate_doc():
     r2.font.bold = True
     r2.font.color.rgb = RGBColor(0x38, 0xBD, 0xF8)
 
-    r3 = p.add_run("Document Version: 3.5 (Production Hardened Baseline) | Platforms: 8 Canonical Roles (Web & Mobile)")
+    r3 = p.add_run("Document Version: 4.0 (Hybrid Modular Architecture Baseline) | Platforms: Core & Modular Hybrid Portals (Web & Mobile)")
     r3.font.name = 'Calibri'
     r3.font.size = Pt(10)
     r3.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
@@ -163,50 +163,58 @@ def generate_doc():
     p = doc.add_paragraph(
         "EDU360 is an enterprise-grade, cloud-native Educational Operating System & Student Outcomes Platform engineered for K–12 institutions. "
         "Traditional School ERPs operate as disconnected, static digital registers that spam users with notifications and leave leadership blind to operational risks. "
-        "EDU360 functions as a Unified Action & Intelligence System connecting Administration, 4 Specialized Coordinators, Teachers, Parents, and Students around five core principles:"
+        "EDU360 functions as a Unified Hybrid Action & Intelligence System connecting Administration, Core Coordinators, Modular Operations Wings "
+        "(Operation Coordinator, Campus Ops, Transport, Inventory/Store), Teachers, Parents, and Students around six core principles:"
     )
     p.paragraph_format.space_after = Pt(4)
 
     p1 = doc.add_paragraph()
-    r = p1.add_run("1. Actionable Management Intelligence: ")
+    r = p1.add_run("1. Actionable Management Intelligence & Universal Escalation Loop: ")
     r.bold = True
-    p1.add_run("Highlights what needs attention today, why it matters, and who needs to take action via a real-time Red / Orange / Green Priority Triage Engine and a 100% Database-Aggregated Executive Pulse (live collections, fee defaulter aging tiers, pending fee waivers, live payroll status, and pending exit clearances directly from PostgreSQL).")
+    p1.add_run("Highlights what needs attention today via a Red / Orange / Green Priority Triage Engine, 100% DB-Aggregated Executive Pulse, and a Universal Staff Escalation System (POST /api/admin/escalations) routing staff exceptions to Principal and assigning tracked AdminTask directives back to target roles.")
 
     p2 = doc.add_paragraph()
-    r = p2.add_run("2. Outcome-Oriented Parent Involvement & Tri-Directional Communications: ")
+    r = p2.add_run("2. Hybrid Modular Architecture & Reduced Role Complexity: ")
     r.bold = True
-    p2.add_run("Eliminates spam via an anti-spam moving-slider dashboard on mobile for routine updates, coupled with a shared Student Focus Table, multi-student family profile switching, and high-signal alerts (morning absence warnings, homework oversight, and late join gatekeeper alerts).")
+    p2.add_run("Schools dynamically toggle institutional wings via SchoolModuleConfig (admissions_crm, finance, exams, lms, transport, inventory, campus_ops). Front-office Library, Visitor Gate-Pass, and Ops Tasks are consolidated into Operation Coordinator (/operation_coordinator) and Campus Ops (/campus_ops), while Teachers are cleanly scoped by Class Teacher vs Subject Teacher (TeacherClassAssignment).")
 
     p3 = doc.add_paragraph()
-    r = p3.add_run("3. Zero Extra Burden for Teachers & Real T0 Telemetry: ")
+    r = p3.add_run("3. Outcome-Oriented Parent Involvement & Tri-Directional Communications: ")
     r.bold = True
-    p3.add_run("Automated WebRTC attendance via a real-time 4-Tier Gatekeeper & Auto-Lock engine calculated against true PostgreSQL class start timestamps (T0), completely replacing synthetic sliders and simulators (<=10m Present, 10-15m Late, 15-20m Gatekeeper Lobby, >20m Auto-Lock Absent).")
+    p3.add_run("Eliminates spam via an anti-spam moving-slider dashboard on mobile for routine updates, coupled with a shared Student Focus Table, multi-student family profile switching, and high-signal alerts (morning absence warnings, missing homework reminders, remedial excuses/escalations, and late join gatekeeper alerts).")
 
     p4 = doc.add_paragraph()
-    r = p4.add_run("4. Deterministic Time-Alignment & Governance-First Security: ")
+    r = p4.add_run("4. Zero Extra Burden for Teachers & Real T0 Telemetry: ")
     r.bold = True
-    p4.add_run("Centralized ClockProvider simulation engine synchronizing timetables, period bells, and exam lifecycles across all 8 portals, backed by HMAC-SHA256 tokens, four-eye payroll revision loops with granular payslip adjustments (PATCH /api/finance/payroll/slips/{id}), and pessimistic row locking.")
+    p4.add_run("Automated WebRTC attendance via a real-time 4-Tier Gatekeeper & Auto-Lock engine calculated against true PostgreSQL class start timestamps (T0) (<=10m Present, 10-15m Late, 15-20m Gatekeeper Lobby, >20m Auto-Lock Absent).")
 
     p5 = doc.add_paragraph()
-    r = p5.add_run("5. Zero-Disruption Atomic SIS Onboarding & Reversible Exit Lifecycle: ")
+    r = p5.add_run("5. Deterministic Time-Alignment & Governance-First Security: ")
     r.bold = True
-    p5.add_run("New candidate conversions from Admissions CRM execute as single-pass transactional inceptions calculating sequential roll numbers, seeding annual fee milestones, linking parent accounts, and propagating instantly to rosters. For student exits, the system enforces authentic fee verification against FeeDefaulter, generates dynamic SHA-256 document certificates, and provides an Administrative Rollback Engine (DELETE /api/admin/exit-clearances/{id}) that cleanly restores student status back to Active.")
+    p5.add_run("Centralized ClockProvider simulation engine, HMAC-SHA256 tokens, hardened exam RBAC guards, configurable Grading & Moderation Policies (GradingModerationPolicy), Portion Lock exam sync, four-eye payroll revision loops (PATCH /api/finance/payroll/slips/{id}), and pessimistic row locking.")
+
+    p6 = doc.add_paragraph()
+    r = p6.add_run("6. Zero-Disruption Atomic SIS Onboarding & Reversible Exit Lifecycle: ")
+    r.bold = True
+    p6.add_run("Single-pass and Bulk CSV onboarding, live FeeDefaulter verification on student exits, dynamic SHA-256 certificates, and Administrative Rollback (DELETE /api/admin/exit-clearances/{id}) restoring student status to Active.")
 
     # 2. Platform Strategy
-    add_heading(doc, "2. Platform Strategy & Multi-Portal Architecture", level=1)
-    p = doc.add_paragraph("EDU360 follows a Role-Optimized Platform Strategy tailored to ergonomic workstation needs, user mobility, and task complexity across all 8 Canonical Roles:")
+    add_heading(doc, "2. Platform Strategy & Multi-Portal Architecture (Hybrid Model)", level=1)
+    p = doc.add_paragraph("EDU360 follows a Hybrid Modular Role Strategy combining Core Institutional Portals with Configurable Operations Wings controlled by SchoolModuleConfig:")
     
     strat_headers = ["User Role", "Route / Portal", "Primary Platform", "Secondary Platform", "Operational Rationale"]
     strat_widths = [1.3, 1.2, 1.3, 1.2, 2.2]
     strat_data = [
-        ["Super Admin / Principal", "/admin", "Web App (Desktop 1080p+)", "Mobile Web (Urgent)", "High-density priority triage, task delegation, document vault lock, medical re-exam adjudication, and administrative overrides."],
-        ["Academic Coordinator", "/academic_coordinator", "Web App (Desktop/Laptop)", "Tablet Web", "Curriculum pacing audit, conflict-free teacher timetable substitutions, faculty workload balancing, and inter-coordinator exam-syllabus sync."],
-        ["Exam Coordinator", "/exam_coordinator", "Web App (Desktop/Laptop)", "Tablet Web", "Atomic batch class exam scheduling, hall deployment, seat allocation, financial clearance gating, dynamic admit cards, and re-exams."],
-        ["Accounts Coordinator", "/accounts_coordinator", "Web App (Desktop/Laptop)", "Tablet Web", "3-tier fee aging, authentic counter collection, fee structures, online bank reconciliation, and staff payroll with LOP deductions."],
-        ["Admissions Coordinator", "/admissions_coordinator", "Web App (Desktop/Laptop)", "Mobile App / Tablet", "24/7 AI chatbot lead CRM, follow-up call tracking, and 1-click atomic conversion into SIS with sequential roll & fee milestone seeding."],
-        ["Teachers", "/teacher", "Web App (Desktop/Laptop)", "Mobile App / Tablet", "Desktop displays optimal for LiveKit classroom hosting, browser SpeedGrader, homework fan-out, morning absence alerts, and PTM summary notes."],
-        ["Parents", "/parent", "Mobile App (Android / iOS)", "Responsive Web", "Mobile-first for on-the-go push notifications, multi-child family switching, 1-tap UPI fee payments with authentic QR codes, and PTM booking."],
-        ["Students (Secondary)", "/student", "Web App (Desktop/Laptop)", "Mobile App / Tablet", "Full-width displays for distraction-free LiveKit classes, digital notes, dynamic admit cards with seating details, online exams, and homework uploads."]
+        ["Super Admin / Principal", "/admin", "Web App (Desktop 1080p+)", "Core (Always On)", "Live DB Executive Pulse, Universal Escalations Inbox, Hybrid Module Toggles, Grading Policies, Bulk CSV, and Overrides/Rollbacks."],
+        ["Academic Coordinator", "/academic_coordinator", "Web App (Desktop/Laptop)", "Core (Always On)", "Curriculum pacing audit, Exam Sync & Portion Lock/Trim, Timetable Builder, Study Materials Vault, and teacher substitutions."],
+        ["Exam Coordinator", "/exam_coordinator", "Web App (Desktop/Laptop)", "Core (Always On)", "Atomic batch class exam scheduling, hardened RBAC paper vault, Moderation Analytics, MediaPipe proctoring, and admit cards."],
+        ["Accounts Coordinator", "/accounts_coordinator", "Web App (Desktop/Laptop)", "Core (Always On)", "3-tier fee aging, counter & UPI payments, PDC clear/bounce lifecycle, PO/Store settlement, Tally XML export, and Payroll Slip Revision."],
+        ["Admissions Coordinator", "/admissions_coordinator", "Web App (Desktop/Laptop)", "Core / Module-Gated", "24/7 AI chatbot lead CRM, relational follow-up queue (AdmissionFollowup), and 1-click atomic SIS conversion with 15% sibling waiver."],
+        ["Operation Coordinator", "/operation_coordinator", "Web App (Desktop/Laptop)", "Hybrid Consolidated", "Consolidated front-office desk managing Library Books/Loans, Visitor & Early-Pickup Gate Passes, and Campus Ops Tasks."],
+        ["Campus Ops / Transport / Store", "/campus_ops, /transport_coordinator, /inventory_coordinator", "Web App (Desktop/Laptop)", "Hybrid Modular Wings", "Module-gated wings for shared library/gatepass, fleet RTO/driver compliance, student kit billing, and teacher equipment requests."],
+        ["Teachers", "/teacher", "Web App (Desktop/Laptop)", "Core (Always On)", "Scoped by Class Teacher vs Subject Teacher (TeacherClassAssignment); hosts LiveKit 4-Tier Gatekeeper, SpeedGrader, and Remedial escalation."],
+        ["Parents", "/parent", "Mobile App (Android / iOS)", "Core (Always On)", "Multi-child family switching, anti-spam slider, UPI QR payments, PTM booking, medical re-exams, and transport change requests."],
+        ["Students (Secondary)", "/student", "Web App (Desktop/Laptop)", "Core (Always On)", "LiveKit classes with gatekeeper lobby, Study Materials Vault, dynamic admit cards, MediaPipe proctored exams, and multi-page homework."]
     ]
     t = doc.add_table(rows=1, cols=5)
     format_table(t, strat_widths, strat_headers, strat_data, header_bg="1E3A8A")
@@ -244,7 +252,15 @@ def generate_doc():
         ["PTM Concurrency Booking & Notes", "Full (Audit)", "Faculty Audit", "None", "None", "None", "Create & Notes", "None", "Hold, Cancel, Notes"],
         ["Dual-Signature Student Exit/TC", "Sign & Seal", "Inventory Sync", "None", "Dues Clearance", "None", "View Only", "Withdrawn", "Digital Sign"],
         ["Exit Clearance Admin Rollback", "Rollback to Active", "None", "None", "None", "None", "None", "None", "None"],
-        ["Admissions Follow-up Queue CRM", "Full (Audit)", "None", "None", "None", "Full (Schedule & Call)", "None", "None", "None"]
+        ["Admissions Follow-up Queue CRM", "Full (Audit)", "None", "None", "None", "Full (Schedule & Call)", "None", "None", "None"],
+        ["Hybrid Module Feature Toggles", "Enable / Hold", "View Config", "View Config", "View Config", "View Config", "View Config", "Gated", "Gated"],
+        ["Universal Staff Escalation & Tasks", "Review & Assign", "Escalate / Act", "Escalate / Act", "Escalate / Act", "Escalate / Act", "Escalate / Act", "Blocked", "Blocked"],
+        ["Exam Portion Lock & Trim Sync", "Full (Audit)", "Trim & Lock", "Enforce Lock", "None", "None", "View Locked", "None", "None"],
+        ["Grading Policy & Moderation Guard", "Set Policy", "View Only", "Apply Moderation", "None", "None", "View Marks", "View Grades", "View Grades"],
+        ["PDC Lifecycle, PO & Tally Export", "Approve PO", "None", "None", "PDC / PO / Tally", "None", "Request Equip", "None", "Issue Cheque"],
+        ["Class vs Subject Teacher Scoping", "Full (Audit)", "View Scope", "None", "None", "None", "Scoped Cockpit", "None", "None"],
+        ["Operation Coord / Campus Ops Wing", "Full (Audit)", "Campus Ops", "None", "None", "None", "Campus Ops", "Borrow / Pass", "Early Pickup"],
+        ["Transport & Store Modular Wings", "Approve Req", "None", "None", "Fee Ledger Sync", "Route Seed", "Equip Request", "Kit / Bus Info", "Bus Change Req"]
     ]
     t = doc.add_table(rows=1, cols=9)
     format_table(t, rbac_widths, rbac_headers, rbac_data, header_bg="0284C7")
@@ -313,6 +329,12 @@ def generate_doc():
                       "• PTM Faculty Attendance Audit: Monitors institutional compliance for Parent-Teacher Meetings tracking faculty attendance rates and completed conferences.\n"
                       "• Conflict-Free Teacher Substitution Matching: Real-time substitution engine injecting proxy periods into the selected substitute's timetable without period collisions.")
 
+    add_heading(doc, "4.9 Hybrid Modular Operations Wings (Operation Coord, Campus Ops, Transport & Store)", level=2)
+    doc.add_paragraph("• Operation Coordinator (/operation_coordinator): Consolidated front-office desk managing Library Books/Loans, Visitor & Early-Pickup Gate Passes (GP-xxxx), and Campus Ops Tasks.\n"
+                      "• Shared Campus Operations Wing (/campus_ops): Module-gated wing (campus_ops in SchoolModuleConfig) accessible to admin, academic_coordinator, inventory_coordinator, and teacher.\n"
+                      "• Transport Coordinator Wing (/transport_coordinator): Fleet routes, RTO fitness/insurance compliance, driver PSV/PCC/medical verification, bulk route CSV import, and parent route change requests.\n"
+                      "• Inventory & Campus Store Wing (/inventory_coordinator): StudentKitIssue billing to fee ledger, StoreVendors, StoreExpenditures, TeacherEquipmentRequests, and low-stock reorder alerts.")
+
     # 5. Key System Workflows
     add_heading(doc, "5. Key System Workflows & Execution Matrices", level=1)
     
@@ -326,10 +348,12 @@ def generate_doc():
         ["Workflow 5.5: Batch Exam & Financial Fee Hold", "Exam Coord, Accounts, Student, DB", "Atomic batch creation; financial fee hold gating on hall ticket download.", "Gated admit card for defaulters; live QR hall ticket for cleared students."],
         ["Workflow 5.6: Four-Eye Staff Payroll & LOP", "Accounts (Maker), Principal (Checker), Staff", "Separation of duties; dynamic LOP leave deduction calculation.", "Executive-authorized monthly salary disbursement + itemized payslips."],
         ["Workflow 5.7: Administrative Override Cascade", "Principal, Teacher, Parent, DB Lockout", "Hierarchical bypass; downstream roles locked out (403 Forbidden).", "Executive override stamped in SecurityAuditLog + dual notification cascade."],
-        ["Workflow 5.8: Inter-Coord Exam Syllabus Sync", "Academic Coord, Exam Coord, Teacher", "ExamSyncRequest triggered when syllabus lag < 50%; joint resolution.", "Exam dates rescheduled or cut-offs trimmed without student disadvantage."],
+        ["Workflow 5.8: Inter-Coord Exam Sync & Portion Lock", "Academic Coord, Exam Coord, Teacher", "ExamSyncRequest + portion_locked=True on trim-portion.", "Exam papers locked to taught syllabus without student disadvantage."],
         ["Workflow 5.9: Medical Re-Examination Lifecycle", "Parent, Principal, Exam Coord, Student", "ReExamRequest submitted with medical certificate; Admin approval.", "Dedicated re-exam hall, date, and invigilator assigned; live admit card."],
         ["Workflow 5.10: 4-Tier Live Gatekeeper & Auto-Lock", "Teacher, Student, LiveKit, DB", "Real T0 calculation: <=10m Present, 10-15m Late, 15-20m Lobby, >20m Auto-Lock.", "Dynamic WebRTC attendance without simulators + instant parent absence notice."],
-        ["Workflow 5.11: Four-Eye Payroll Audit Revision", "Accounts (Maker), Admin (Checker), DB", "Admin request-revision -> PATCH /payroll/slips/{id} -> Auto batch recalculate -> Resubmit.", "Granular audit slip adjustments without batch recreation + executive sign-off."]
+        ["Workflow 5.11: Four-Eye Payroll Audit Revision", "Accounts (Maker), Admin (Checker), DB", "Admin request-revision -> PATCH /payroll/slips/{id} -> Auto batch recalculate -> Resubmit.", "Granular audit slip adjustments without batch recreation + executive sign-off."],
+        ["Workflow 5.12: Universal Staff Escalation & Tasks", "Staff/Coord, Admin, Target Role, DB", "EscalateToAdminButton -> TriageAlert -> assign-task -> Auto-resolve on completion.", "Closed-loop staff exception handling with full Admin directive traceability."],
+        ["Workflow 5.13: Hybrid Modules, Grading & PDC/PO", "Admin, Exam, Accounts, DB", "SchoolModuleConfig toggles; GradingModerationPolicy guardrails; PDC clear/bounce & PO.", "Configurable hybrid school wings + guardrailed moderation + Tally XML export."]
     ]
     t = doc.add_table(rows=1, cols=4)
     format_table(t, wf_widths, wf_headers, wf_data, header_bg="1E3A8A")

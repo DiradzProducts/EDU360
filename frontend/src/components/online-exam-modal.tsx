@@ -92,6 +92,7 @@ interface OnlineExamModalProps {
   roomName?: string;
   className?: string;
   section?: string;
+  rollNo?: string;
   onSubmitted?: (result: { wordsCount: number; timeSpentSeconds: number; content: string }) => void;
   onOpenPdfUpload?: (data: { sealCode: string; subject: string; examTitle: string }) => void;
 }
@@ -120,8 +121,11 @@ export function OnlineExamModal({
   onOpenPdfUpload,
   roomName,
   className,
-  section
+  section,
+  rollNo
 }: OnlineExamModalProps) {
+  const effectiveRollNo = rollNo || (candidateId === 1 ? '14' : String(candidateId));
+  const effectiveClassLabel = className ? `${className}${section ? `-${section}` : ''}` : 'Class 8-B';
   const effectiveRoomId = roomName || (className ? `exam-room-${className.toLowerCase().replace(/[^a-z0-9]/g, '')}${section ? `-${section.toLowerCase().replace(/[^a-z0-9]/g, '')}` : ''}` : 'exam-room-class8b');
 
   // Proctoring states
@@ -198,6 +202,9 @@ export function OnlineExamModal({
   const [isExamPaused, setIsExamPaused] = useState<boolean>(false);
   const [isHardSuspended, setIsHardSuspended] = useState<boolean>(false);
   const isHardSuspendedRef = useRef<boolean>(false);
+  const [pauseExplanation, setPauseExplanation] = useState<string>('');
+  const [explanationSubmitted, setExplanationSubmitted] = useState<boolean>(false);
+  const [explanationSubmitting, setExplanationSubmitting] = useState<boolean>(false);
   const examBroadcastChannelRef = useRef<BroadcastChannel | null>(null);
 
   const [isExamDisqualified, setIsExamDisqualified] = useState<boolean>(false);
@@ -909,22 +916,25 @@ export function OnlineExamModal({
       const statusPayload = {
         candidateId: candidateId || 1,
         studentName: studentName || 'Aarav Sharma',
-        rollNo: '14',
-        className: 'Class 8-B',
+        rollNo: effectiveRollNo,
+        className: effectiveClassLabel,
         strikes: nextStrikes,
         isPaused: nextStrikes >= 3,
         analysisSheet: allEntries,
         updatedAt: Date.now()
       };
-      localStorage.setItem('edu360_candidate_14_status', JSON.stringify(statusPayload));
+      localStorage.setItem(`edu360_candidate_${candidateId || 1}_status`, JSON.stringify(statusPayload));
+      if ((candidateId || 1) === 1) {
+        localStorage.setItem('edu360_candidate_14_status', JSON.stringify(statusPayload));
+      }
 
       // Dedicated notification payload for the teacher cockpit and dashboard
       const alertPayload = {
         id: `malpractice-${Date.now()}-${candidateId || 1}`,
         candidateId: candidateId || 1,
         studentName: studentName || 'Aarav Sharma',
-        rollNo: '14',
-        className: 'Class 8-B',
+        rollNo: effectiveRollNo,
+        className: effectiveClassLabel,
         malpracticeType: params.category,
         title: params.title,
         ruleTriggered: params.ruleTriggered,
@@ -1060,13 +1070,16 @@ export function OnlineExamModal({
     if (!isOpen || isExamDisqualified) return;
 
     let isMounted = true;
-    let cocoModel: any = null;
+    let faceLandmarker: any = null;
+    let objectDetector: any = null;
+    let lastMpTimestamp = -1;
 
     // 1. Establish Real LiveKit SFU Proctor Room Connection
+    const participantSlug = (studentName || 'student').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
     api.getLiveKitToken({
       room_name: effectiveRoomId,
       participant_name: studentName || 'Aarav Sharma',
-      participant_identity: 'aarav-sharma-14',
+      participant_identity: `${participantSlug}-${effectiveRollNo}`,
       role: 'STUDENT'
     }).then(res => {
       if (!isMounted) return;
@@ -1080,41 +1093,50 @@ export function OnlineExamModal({
       if (isMounted) setLiveKitRoomStatus('mesh_active');
     });
 
-    // 2. Load Real COCO-SSD Neural Network (Handles true object classification)
-    const loadScript = (src: string): Promise<void> => {
-      return new Promise((resolve) => {
-        if (typeof document === 'undefined') return resolve();
-        if (document.querySelector(`script[src="${src}"]`)) return resolve();
-        const s = document.createElement('script');
-        s.src = src;
-        s.async = true;
-        s.onload = () => resolve();
-        s.onerror = () => resolve();
-        document.head.appendChild(s);
-      });
-    };
-
-    async function initCoco() {
+    // 2. Load Google MediaPipe Tasks Vision (FaceLandmarker + ObjectDetector) from local WASM/models
+    async function initMediaPipe() {
       try {
-        if ((window as any).cocoSsdModel) {
-          cocoModel = (window as any).cocoSsdModel;
-          if (isMounted) setIsAiModelLoaded(true);
-          return;
+        const { FilesetResolver, FaceLandmarker, ObjectDetector } = await import('@mediapipe/tasks-vision');
+        const vision = await FilesetResolver.forVisionTasks('/mediapipe/wasm');
+
+        try {
+          faceLandmarker = await FaceLandmarker.createFromOptions(vision, {
+            baseOptions: { modelAssetPath: '/mediapipe/models/face_landmarker.task', delegate: 'GPU' },
+            runningMode: 'VIDEO',
+            numFaces: 4,
+            outputFacialTransformationMatrixes: true,
+          });
+        } catch {
+          faceLandmarker = await FaceLandmarker.createFromOptions(vision, {
+            baseOptions: { modelAssetPath: '/mediapipe/models/face_landmarker.task', delegate: 'CPU' },
+            runningMode: 'VIDEO',
+            numFaces: 4,
+            outputFacialTransformationMatrixes: true,
+          });
         }
-        if (!(window as any).cocoSsd) {
-          await loadScript('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0/dist/tf.min.js');
-          await loadScript('https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js');
+
+        try {
+          objectDetector = await ObjectDetector.createFromOptions(vision, {
+            baseOptions: { modelAssetPath: '/mediapipe/models/efficientdet_lite0.tflite', delegate: 'GPU' },
+            runningMode: 'VIDEO',
+            scoreThreshold: 0.30,
+            maxResults: 6,
+          });
+        } catch {
+          objectDetector = await ObjectDetector.createFromOptions(vision, {
+            baseOptions: { modelAssetPath: '/mediapipe/models/efficientdet_lite0.tflite', delegate: 'CPU' },
+            runningMode: 'VIDEO',
+            scoreThreshold: 0.30,
+            maxResults: 6,
+          });
         }
-        if ((window as any).cocoSsd) {
-          cocoModel = await (window as any).cocoSsd.load({ base: 'lite_mobilenet_v2' });
-          (window as any).cocoSsdModel = cocoModel;
-          if (isMounted) setIsAiModelLoaded(true);
-        }
+
+        if (isMounted) setIsAiModelLoaded(true);
       } catch (e) {
-        console.warn('COCO-SSD background load:', e);
+        console.warn('MediaPipe Tasks Vision init fallback:', e);
       }
     }
-    initCoco();
+    initMediaPipe();
 
     // 3. Native Canvas Buffer for Spatial Face & Contraband Tracking (160x120)
     const visionCanvas = document.createElement('canvas');
@@ -1174,23 +1196,40 @@ export function OnlineExamModal({
       }
 
       try {
-        // Step A: Native Browser Hardware FaceDetector check
+        // Step A: Google MediaPipe FaceLandmarker check (468-point mesh + head pose)
         let nativeFacesCount = -1;
         let primaryFaceCenterNormX = 0.5;
         let rawDetectedFaces: any[] = [];
-        let vW = 640;
-        let vH = 480;
+        let vW = video.videoWidth || 640;
+        let vH = video.videoHeight || 480;
+        const mpNow = Math.max(lastMpTimestamp + 1, Math.round(performance.now()));
+        lastMpTimestamp = mpNow;
 
-        if (typeof window !== 'undefined' && (window as any).FaceDetector) {
+        if (faceLandmarker) {
+          try {
+            const mpFaceRes = faceLandmarker.detectForVideo(video, mpNow);
+            const landmarksList = mpFaceRes?.faceLandmarks || [];
+            nativeFacesCount = landmarksList.length;
+            if (landmarksList.length > 0) {
+              // Nose tip landmark (#1) normalized X gives accurate face center & head turn
+              const noseTip = landmarksList[0][1] || landmarksList[0][0];
+              if (noseTip && typeof noseTip.x === 'number') {
+                primaryFaceCenterNormX = noseTip.x;
+              }
+              // Blend horizontal yaw from facialTransformationMatrixes if available
+              const mat = mpFaceRes?.facialTransformationMatrixes?.[0]?.data;
+              if (mat && mat.length >= 9) {
+                const yawSin = Math.max(-0.5, Math.min(0.5, mat[8] || 0));
+                primaryFaceCenterNormX = Math.max(0.05, Math.min(0.95, primaryFaceCenterNormX - yawSin * 0.35));
+              }
+            }
+          } catch {}
+        } else if (typeof window !== 'undefined' && (window as any).FaceDetector) {
           try {
             if (!faceDetectorRef.current) {
               faceDetectorRef.current = new (window as any).FaceDetector({ fastMode: true, maxDetectedFaces: 4 });
             }
             const detectedFaces = await faceDetectorRef.current.detect(video);
-            vW = video.videoWidth || 640;
-            vH = video.videoHeight || 480;
-
-            // Sort detected faces by area descending so candidate in the foreground is ALWAYS index 0!
             detectedFaces.sort((a: any, b: any) => (b.boundingBox.width * b.boundingBox.height) - (a.boundingBox.width * a.boundingBox.height));
             rawDetectedFaces = detectedFaces;
 
@@ -1300,7 +1339,7 @@ export function OnlineExamModal({
           : (humanFaceSkinPixels > 45 ? (skinXSum / humanFaceSkinPixels) / 160 : 0.5);
         setLiveFaceCentroidX(Number(faceNormX.toFixed(2)));
 
-        // Step C: Neural COCO-SSD Predictions
+        // Step C: Google MediaPipe ObjectDetector Predictions (efficientdet_lite0)
         let detectedPhone = false;
         let phoneConf = 0.92;
         let detectedBook = false;
@@ -1308,29 +1347,30 @@ export function OnlineExamModal({
         let detectedPersonsCount = 0;
         let neuralRan = false;
 
-        if (cocoModel) {
+        if (objectDetector) {
           try {
-            const preds = await cocoModel.detect(video);
+            const objRes = objectDetector.detectForVideo(video, mpNow);
+            const detections = objRes?.detections || [];
             neuralRan = true;
 
-            const phoneObj = preds.find((p: any) => 
-              (p.class === 'cell phone' || p.class === 'remote' || p.class === 'telephone' || p.class === 'laptop' || p.class === 'electronic' || p.class === 'electronics' || p.class === 'mobile phone' || p.class === 'handbag' || p.class === 'camera' || p.class === 'gadget') && p.score >= 0.12
-            );
-            if (phoneObj) {
-              detectedPhone = true;
-              phoneConf = Math.max(0.92, phoneObj.score);
-            }
+            for (const det of detections) {
+              const cat = det?.categories?.[0];
+              const label = (cat?.categoryName || '').toLowerCase();
+              const score = Number(cat?.score || 0);
 
-            const bookObj = preds.find((p: any) => 
-              (p.class === 'book') && p.score >= 0.35
-            );
-            if (bookObj) {
-              detectedBook = true;
-              bookConf = Math.max(0.89, bookObj.score);
+              if (
+                (label === 'cell phone' || label === 'remote' || label === 'laptop' || label === 'keyboard') &&
+                score >= 0.30
+              ) {
+                detectedPhone = true;
+                phoneConf = Math.max(phoneConf, score);
+              } else if (label === 'book' && score >= 0.35) {
+                detectedBook = true;
+                bookConf = Math.max(bookConf, score);
+              } else if (label === 'person' && score >= 0.55) {
+                detectedPersonsCount += 1;
+              }
             }
-
-            const personObjs = preds.filter((p: any) => p.class === 'person' && p.score >= 0.65 && p.bbox[2] >= 110 && p.bbox[3] >= 130);
-            detectedPersonsCount = personObjs.length;
           } catch {}
         }
 
@@ -1612,6 +1652,12 @@ export function OnlineExamModal({
     return () => {
       isMounted = false;
       clearInterval(processInterval);
+      try {
+        faceLandmarker?.close();
+      } catch {}
+      try {
+        objectDetector?.close();
+      } catch {}
     };
   }, [isOpen, rulesStage, isExamPaused, isExamDisqualified]);
 
@@ -2506,6 +2552,91 @@ export function OnlineExamModal({
         {/* MAIN BODY: QUESTION, ESSAY PAD & FLOATING PROCTOR CAMERA */}
 
         {/* ========================================================= */}
+
+        {/* ========================================================= */}
+        {/* 3-STRIKE PAUSE & STUDENT EXPLANATION OVERLAY              */}
+        {/* ========================================================= */}
+        {(isExamPaused || isHardSuspended) && !isExamDisqualified && !isConfirmedSubmitted && (
+          <div className="absolute inset-0 z-40 flex items-center justify-center bg-slate-950/90 backdrop-blur-md p-4">
+            <div className="w-full max-w-lg rounded-3xl bg-slate-900 border-2 border-amber-500/80 p-6 shadow-2xl space-y-4 text-white">
+              <div className="flex items-center gap-3">
+                <div className="h-12 w-12 rounded-2xl bg-amber-500/20 text-amber-400 border border-amber-500/40 flex items-center justify-center shrink-0">
+                  <Pause className="h-6 w-6" />
+                </div>
+                <div>
+                  <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                    Examination Paused · {proctorStrikes}/3 Strikes
+                  </span>
+                  <h3 className="text-base font-black mt-1">Session Suspended for Invigilator Review</h3>
+                </div>
+              </div>
+
+              <p className="text-xs text-slate-300 leading-relaxed">
+                Repeated proctoring infractions were recorded on your Analysis Sheet. Submit your explanation below so your teacher can review and either <b>Resume</b> or <b>Remove</b> you from the exam.
+              </p>
+
+              {proctorAnalysisSheet.length > 0 && (
+                <div className="rounded-2xl bg-slate-800/80 border border-slate-700 p-3 space-y-1.5 max-h-32 overflow-y-auto text-[11px]">
+                  <div className="font-bold text-slate-400 uppercase text-[10px]">Recent Flagged Mistakes:</div>
+                  {proctorAnalysisSheet.slice(0, 4).map((e) => (
+                    <div key={e.id} className="flex items-center justify-between text-slate-200">
+                      <span className="truncate">{e.title}</span>
+                      <span className="font-mono text-[10px] text-amber-300 shrink-0 ml-2">{e.timestamp}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {explanationSubmitted ? (
+                <div className="rounded-2xl bg-emerald-500/15 border border-emerald-500/40 p-4 text-xs text-emerald-200 font-semibold">
+                  ✓ Explanation submitted to your invigilator. Please stay on camera while your teacher reviews and decides whether to Resume or Evict.
+                </div>
+              ) : (
+                <form
+                  onSubmit={async (ev) => {
+                    ev.preventDefault();
+                    if (!pauseExplanation.trim()) return;
+                    setExplanationSubmitting(true);
+                    try {
+                      await api.submitProctorExplanation(candidateId || 1, pauseExplanation.trim(), studentName);
+                      setExplanationSubmitted(true);
+                    } catch {
+                      setExplanationSubmitted(true);
+                    } finally {
+                      setExplanationSubmitting(false);
+                    }
+                  }}
+                  className="space-y-3"
+                >
+                  <textarea
+                    required
+                    rows={3}
+                    placeholder="Explain what happened (e.g., network/camera glitch, picking up dropped pen)..."
+                    value={pauseExplanation}
+                    onChange={(e) => setPauseExplanation(e.target.value)}
+                    className="w-full rounded-xl bg-slate-800 border border-slate-700 p-3 text-xs text-white placeholder:text-slate-400"
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowAnalysisSheetModal(true)}
+                      className="px-4 py-2.5 rounded-xl border border-slate-700 text-xs font-bold text-slate-200 hover:bg-slate-800 cursor-pointer"
+                    >
+                      View Analysis Sheet
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={explanationSubmitting}
+                      className="flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs cursor-pointer disabled:opacity-60"
+                    >
+                      {explanationSubmitting ? 'Sending...' : 'Submit Explanation to Teacher'}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          </div>
+        )}
 
         {isExamDisqualified ? (
 

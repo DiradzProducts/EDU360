@@ -1,5 +1,7 @@
 'use client';
 import { Icon3D } from '@/components/ui/icon-3d';
+import { AcademicCalendarView } from '@/components/academic-calendar-view';
+import { ParentTransportChangePanel } from '@/components/transport-ops-extensions';
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { 
@@ -55,7 +57,8 @@ import {
   ExitClearance,
   LeaveRequest,
   Homework,
-  TaxCertificateData
+  TaxCertificateData,
+  ExamScheduleItem
 } from '@/lib/types';
 import { BannerCarousel } from '@/components/banner-carousel';
 import { ExitClearanceView } from '@/components/exit-clearance-modal';
@@ -151,7 +154,8 @@ export type ParentNavSection =
   | 'fees'
   | 'leave'
   | 'exit'
-  | 'calendar';
+  | 'calendar'
+  | 'timetable';
 
 export default function ParentPage() {
   // Navigation & Layout State
@@ -425,6 +429,7 @@ const DEFAULT_PARENT_FEES = DEFAULT_PARENT_FEES_AARAV;
   const [fees, setFees] = useState<FeeMilestone[]>([]);
   const [submission, setSubmission] = useState<HomeworkSubmission | null>(null);
   const [exitClearance, setExitClearance] = useState<ExitClearance | null>(null);
+  const [kidExamSchedules, setKidExamSchedules] = useState<ExamScheduleItem[]>([]);
 
   // Fee Payment Modal State
   const [payingMilestone, setPayingMilestone] = useState<FeeMilestone | null>(null);
@@ -485,19 +490,25 @@ const DEFAULT_PARENT_FEES = DEFAULT_PARENT_FEES_AARAV;
   // Load Parent Portal Data (Scoped to Active Kid)
   useEffect(() => {
     if (!activeKidId || activeKidId <= 0) return;
+    const classParts = (activeKid?.className || 'Class 8-B').split('-');
+    const kidClass = classParts[0]?.trim() || 'Class 8';
+    const kidSection = classParts[1]?.trim() || 'B';
+
     async function loadData() {
       try {
-        const [ftRes, feesRes, subRes, kidClearance, hwRes, leaveRes, calRes] = await Promise.all([
+        const [ftRes, feesRes, subRes, kidClearance, hwRes, leaveRes, calRes, schedRes] = await Promise.all([
           api.getFocusTable(activeKidId),
           api.getFees(activeKidId),
           api.getSubmission(activeKidId),
           api.getStudentExitClearance(activeKidId),
           api.getTodayHomework(activeKidId),
           api.getParentLeaveRequests(activeKidId),
-          api.getCalendarEvents()
+          api.getCalendarEvents(),
+          api.getExamSchedules(kidClass, kidSection).catch(() => [] as ExamScheduleItem[])
         ]);
         setFocusTable(ftRes);
         if (calRes && Array.isArray(calRes)) setSchoolEvents(calRes);
+        if (Array.isArray(schedRes)) setKidExamSchedules(schedRes);
         if (feesRes && feesRes.length > 0) { 
           setFees(feesRes); 
         } else { 
@@ -563,6 +574,31 @@ const DEFAULT_PARENT_FEES = DEFAULT_PARENT_FEES_AARAV;
       }
     }
     loadData();
+
+    const refreshDynamicCards = () => {
+      api.getStudentExitClearance(activeKidId)
+        .then((cl) => setExitClearance(cl || null))
+        .catch(() => {});
+      api.getExamSchedules(kidClass, kidSection)
+        .then((res) => { if (Array.isArray(res)) setKidExamSchedules(res); })
+        .catch(() => {});
+    };
+    window.addEventListener('focus', refreshDynamicCards);
+    const pollTimer = setInterval(refreshDynamicCards, 30000);
+    let examChannel: BroadcastChannel | null = null;
+    try {
+      examChannel = new BroadcastChannel('edu360_exam_live_channel');
+      examChannel.onmessage = (e) => {
+        if (e.data?.type === 'EXAM_SCHEDULED' || e.data?.type === 'EXAM_COMMENCED' || e.data?.type === 'EXAM_CONCLUDED') {
+          refreshDynamicCards();
+        }
+      };
+    } catch {}
+    return () => {
+      window.removeEventListener('focus', refreshDynamicCards);
+      clearInterval(pollTimer);
+      if (examChannel) examChannel.close();
+    };
   }, [activeKidId]);
 
   // Listen for module navigation events from Omnisearch or notifications
@@ -812,6 +848,13 @@ const DEFAULT_PARENT_FEES = DEFAULT_PARENT_FEES_AARAV;
           icon: Calendar,
           badge: `${schoolEvents.length > 0 ? schoolEvents.length : 3} Listed`,
           badgeColor: 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/60 dark:border-emerald-800/60'
+        },
+        {
+          id: 'timetable' as ParentNavSection,
+          label: 'Class Timetable',
+          icon: Clock,
+          badge: 'Weekly',
+          badgeColor: 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/60 dark:border-indigo-800/60'
         }
       ]
     },
@@ -1103,6 +1146,118 @@ const DEFAULT_PARENT_FEES = DEFAULT_PARENT_FEES_AARAV;
 
           {/* Main Scrollable Body */}
           <main className="p-5 sm:p-8 space-y-8 max-w-7xl w-full mx-auto">
+            {exitClearance && activeNav !== 'exit' && (
+              <div
+                className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm animate-in fade-in slide-in-from-top-2 ${
+                  !exitClearance.digital_parent_approved
+                    ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200'
+                    : exitClearance.physical_sign_verified
+                      ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200'
+                      : 'border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-900 dark:text-blue-200'
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <div className={`h-10 w-10 rounded-xl flex items-center justify-center shrink-0 ${
+                    !exitClearance.digital_parent_approved
+                      ? 'bg-amber-500 text-white animate-pulse'
+                      : exitClearance.physical_sign_verified
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-blue-600 text-white'
+                  }`}>
+                    <GraduationCap className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-xs font-black">
+                      {!exitClearance.digital_parent_approved
+                        ? `Transfer Certificate (TC) Initialized for ${activeKid.name} — Digital Signature Required`
+                        : exitClearance.physical_sign_verified
+                          ? `Official Transfer Certificate (TC) Ready for Download`
+                          : `TC Digitally Signed — Awaiting Admin TC Upload`}
+                    </h3>
+                    <p className="text-[11px] opacity-85 mt-0.5">
+                      {!exitClearance.digital_parent_approved
+                        ? 'School Admin has initiated the TC & Exit Clearance protocol. Please open the TC Vault and provide your digital signature.'
+                        : exitClearance.physical_sign_verified
+                          ? 'Admin has uploaded and sealed the Transfer Certificate. Open the TC Vault to download your copy.'
+                          : 'Your digital signature is recorded. Once Admin uploads the TC, you can download it from the TC Vault.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveNav('exit')}
+                  className={`shrink-0 px-4 py-2 rounded-xl text-xs font-bold text-white cursor-pointer flex items-center gap-1.5 shadow-xs ${
+                    !exitClearance.digital_parent_approved
+                      ? 'bg-amber-600 hover:bg-amber-700'
+                      : exitClearance.physical_sign_verified
+                        ? 'bg-emerald-600 hover:bg-emerald-700'
+                        : 'bg-blue-600 hover:bg-blue-700'
+                  }`}
+                >
+                  <span>
+                    {!exitClearance.digital_parent_approved
+                      ? 'Sign TC Digitally'
+                      : exitClearance.physical_sign_verified
+                        ? 'Download TC'
+                        : 'Open TC Vault'}
+                  </span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Dynamic Scheduled / Live Exam Card for Active Child */}
+            {(() => {
+              if (activeNav === 'marks') return null;
+              const liveOrNext = kidExamSchedules.find(s =>
+                (s as any).session_status === 'COMMENCED' && !(s as any).concluded_at
+              ) || kidExamSchedules.find(s =>
+                (s as any).session_status !== 'CONCLUDED' &&
+                !(s as any).concluded_at &&
+                ((s as any).session_status === 'SCHEDULED' || s.lifecycle_status === 'LIVE' || s.lifecycle_status === 'UPCOMING')
+              );
+              if (!liveOrNext) return null;
+              const isLive = (liveOrNext as any).session_status === 'COMMENCED' || liveOrNext.lifecycle_status === 'LIVE';
+              return (
+                <div className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm animate-in fade-in slide-in-from-top-2 ${
+                  isLive
+                    ? 'border-purple-300 dark:border-purple-700 bg-purple-50 dark:bg-purple-950/40 text-purple-950 dark:text-purple-100'
+                    : 'border-indigo-200 dark:border-indigo-800 bg-indigo-50/80 dark:bg-indigo-950/30 text-indigo-950 dark:text-indigo-100'
+                }`}>
+                  <div className="flex items-center gap-3">
+                    <div className={`h-10 w-10 rounded-xl flex items-center justify-center shrink-0 text-white ${
+                      isLive ? 'bg-purple-600 animate-pulse' : 'bg-indigo-600'
+                    }`}>
+                      <Calendar className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full ${
+                          isLive ? 'bg-emerald-500 text-white' : 'bg-indigo-600/15 text-indigo-700 dark:text-indigo-300'
+                        }`}>
+                          {isLive ? 'Live Exam Running' : 'Upcoming Exam Scheduled'}
+                        </span>
+                        <span className="text-[11px] font-mono opacity-80">{liveOrNext.exam_date} &bull; {liveOrNext.start_time} - {liveOrNext.end_time}</span>
+                      </div>
+                      <h3 className="text-xs sm:text-sm font-black mt-0.5">
+                        {activeKid.name}: {liveOrNext.title} ({liveOrNext.subject})
+                      </h3>
+                      <p className="text-[11px] opacity-80">
+                        Hall: {liveOrNext.hall_name || 'Virtual Exam Hall'} &bull; Invigilator: {liveOrNext.chief_invigilator_name || 'Assigned Faculty'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveNav('marks')}
+                    className="shrink-0 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5 shadow-xs"
+                  >
+                    <span>View Exam Details</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              );
+            })()}
 
             {/* ===================================================== */}
             {/* VIEW 1: PARENT DASHBOARD (HOME OVERVIEW)             */}
@@ -1821,7 +1976,10 @@ const DEFAULT_PARENT_FEES = DEFAULT_PARENT_FEES_AARAV;
             {/* VIEW 4: CHILD SIS PROFILE & OFFICIAL VAULT            */}
             {/* ===================================================== */}
             {activeNav === 'child_sis' && (
-              <ParentSisView studentId={activeKidId} />
+              <>
+                <ParentSisView studentId={activeKidId} />
+                <ParentTransportChangePanel studentId={activeKidId} />
+              </>
             )}
 
             {/* ===================================================== */}
@@ -2095,6 +2253,12 @@ const DEFAULT_PARENT_FEES = DEFAULT_PARENT_FEES_AARAV;
                           </div>
 
                           <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-2">
+                            {(m as any).reconciled === false ? (
+                              <div className="col-span-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 px-3 py-2 text-[11px] font-bold text-amber-800 dark:text-amber-300 text-center">
+                                ⏳ Online Payment Recorded · Awaiting Accounts Bank Reconciliation before Receipt Download
+                              </div>
+                            ) : (
+                              <>
                             <button
                               onClick={() => {
                                 downloadOfficialDocumentFile(`${m.title} Official School Tax Receipt #${m.receipt_no || `REC-2026-FEE-${m.id + 5821}`}`, activeKid.name, `OIS-2026-${activeKid.rollNo}`);
@@ -2115,6 +2279,8 @@ const DEFAULT_PARENT_FEES = DEFAULT_PARENT_FEES_AARAV;
                               <Share2 className="h-3.5 w-3.5" />
                               <span>Send to WhatsApp</span>
                             </button>
+                              </>
+                            )}
                           </div>
                         </div>
                       ))}
@@ -2503,54 +2669,50 @@ const DEFAULT_PARENT_FEES = DEFAULT_PARENT_FEES_AARAV;
             {/* VIEW 9: OFFICIAL ACADEMIC CALENDAR & SCHOOL EVENTS     */}
             {/* ===================================================== */}
             {activeNav === 'calendar' && (
-              <div className="space-y-6">
-                <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-sm">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/60 dark:border-emerald-800/60 px-2.5 py-0.5 text-xs font-bold">
-                          Official Institutional Calendar
-                        </span>
-                        <span className="text-xs text-slate-500">Session 2026-27</span>
-                      </div>
-                      <h2 className="text-lg font-black text-slate-900 dark:text-white mt-1">
-                        School Events, Holidays &amp; Examination Timetables
-                      </h2>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        Official CBSE calendar events, administrative assemblies, sports days, and scheduled school holidays announced by Administration.
-                      </p>
-                    </div>
-                  </div>
+              <AcademicCalendarView
+                role="parent"
+                classNameLabel={activeKid ? `${activeKid.className}` : 'Class 8-B'}
+                onOpenTimetable={() => setActiveNav('timetable')}
+              />
+            )}
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mt-6">
-                    {schoolEvents.length > 0 ? (
-                      schoolEvents.map((ev: any, idx: number) => (
-                        <div key={ev.id || idx} className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-800/40 p-4 space-y-2.5 hover:shadow-md transition-all">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/60 dark:border-indigo-800/60">
-                              {ev.status || 'Scheduled'}
-                            </span>
-                            <span className="text-xs font-mono font-bold text-slate-500">
-                              {ev.date}
-                            </span>
-                          </div>
-                          <h3 className="text-sm font-black text-slate-900 dark:text-white line-clamp-2">
-                            {ev.title}
-                          </h3>
-                          <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-3">
-                            {ev.description || 'Official school function / scheduled holiday.'}
-                          </p>
-                          <div className="pt-2 border-t border-slate-200/60 dark:border-slate-700/60 flex items-center justify-between text-[11px] text-slate-500">
-                            <span>📍 {ev.location || 'Campus Main Ground / Auditorium'}</span>
-                          </div>
-                        </div>
-                      ))
-                    ) : (
-                      <div className="col-span-full py-12 text-center text-slate-500 text-xs">
-                        No upcoming school events registered.
-                      </div>
-                    )}
+            {activeNav === 'timetable' && (
+              <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-sm space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+                  <div>
+                    <span className="rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 px-2.5 py-0.5 text-xs font-bold">
+                      Weekly Class Schedule
+                    </span>
+                    <h2 className="text-lg font-black text-slate-900 dark:text-white mt-1">
+                      {activeKid?.name || 'Student'} — {activeKid?.className || 'Class 8-B'} Timetable
+                    </h2>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveNav('calendar')}
+                    className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    ← Back to Academic Calendar
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {[
+                    { day: 'Monday', periods: ['P1: English (Ms. Sunitha Rao)', 'P2: Physics (Dr. K. Raman)', 'P3: Mathematics (Mrs. Ananya Verma)', 'P4: Chemistry (Mrs. S. Sen)', 'P5: History & Civics', 'P6: Physical Education'] },
+                    { day: 'Tuesday', periods: ['P1: Mathematics (Mrs. Ananya Verma)', 'P2: Biology (Dr. Shalini Gupta)', 'P3: English Literature', 'P4: Geography', 'P5: Art & Craft', 'P6: Hindi'] },
+                    { day: 'Wednesday', periods: ['P1: Physics (Dr. K. Raman)', 'P2: Chemistry (Mrs. S. Sen)', 'P3: Mathematics (Mrs. Ananya Verma)', 'P4: Computer Science', 'P5: Social Science', 'P6: Music / Choir'] },
+                    { day: 'Thursday', periods: ['P1: Mathematics (Mrs. Ananya Verma)', 'P2: English', 'P3: Biology Lab', 'P4: Physics Lab', 'P5: Library Reading', 'P6: Sports & Games'] },
+                    { day: 'Friday', periods: ['P1: Chemistry Lab', 'P2: Mathematics (Mrs. Ananya Verma)', 'P3: Robotics & STEM Lab', 'P4: History & Civics', 'P5: English Grammar', 'P6: Club Activities'] },
+                    { day: 'Saturday (Half Day)', periods: ['P1: Mathematics Problem Solving', 'P2: Science Olympiad Prep', 'P3: Coding & AI Club', 'P4: Co-Curricular Assembly'] },
+                  ].map((d) => (
+                    <div key={d.day} className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 space-y-2">
+                      <div className="text-xs font-black text-indigo-700 dark:text-indigo-300 uppercase tracking-wider">{d.day}</div>
+                      <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300">
+                        {d.periods.map((p) => (
+                          <li key={p} className="py-1 border-b border-slate-200/60 dark:border-slate-700/60 last:border-0">{p}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
                 </div>
               </div>
             )}

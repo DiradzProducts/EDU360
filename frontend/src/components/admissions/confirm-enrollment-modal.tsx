@@ -31,6 +31,8 @@ export function ConfirmEnrollmentModal({
   const [enrollSection, setEnrollSection] = useState<string>('Section B');
   const [enrollFeeStatus, setEnrollFeeStatus] = useState<'Paid' | 'Pending'>('Paid');
   const [enrollPaymentMethod, setEnrollPaymentMethod] = useState<string>('UPI Transfer');
+  const [enrollBusRouteId, setEnrollBusRouteId] = useState<number | null>(null);
+  const [busRoutes, setBusRoutes] = useState<import('@/lib/types').TransportRouteItem[]>([]);
   const [isEnrolling, setIsEnrolling] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -48,10 +50,14 @@ export function ConfirmEnrollmentModal({
 
   // Reset or initialize state when enquiry changes or modal opens
   useEffect(() => {
+    if (isOpen) {
+      api.getTransportRoutes().then(setBusRoutes).catch(() => {});
+    }
     if (enquiry) {
       setEnrollSection('Section B');
       setEnrollFeeStatus('Paid');
       setEnrollPaymentMethod('UPI Transfer');
+      setEnrollBusRouteId(null);
       setEnrollDocReportCard(true);
       setReportCardFileName('');
       setReportCardFile(null);
@@ -141,7 +147,8 @@ export function ConfirmEnrollmentModal({
         feeStatus: enrollFeeStatus,
         paymentMethod: enrollFeeStatus === 'Paid' ? enrollPaymentMethod : undefined,
         uploadedDocs,
-        tcUndertaking
+        tcUndertaking,
+        busRouteId: enrollBusRouteId
       });
 
       // Formulate credentials object
@@ -275,6 +282,27 @@ export function ConfirmEnrollmentModal({
                       <span className="text-[10.5px] leading-relaxed block">
                         Payment mode is hidden because payment is pending. An invoice (₹25,000) will be routed to Accounts Coordinator for follow-up.
                       </span>
+                    </div>
+                  )}
+
+                  {/* Optional School Bus Route Allocation */}
+                  {busRoutes.length > 0 && (
+                    <div className="space-y-1">
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        School Transport Route (Optional)
+                      </label>
+                      <select
+                        value={enrollBusRouteId ?? ''}
+                        onChange={(e) => setEnrollBusRouteId(e.target.value ? Number(e.target.value) : null)}
+                        className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:border-blue-600 focus:outline-none"
+                      >
+                        <option value="">No Bus Required (Parent Drop / Self)</option>
+                        {busRoutes.map(r => (
+                          <option key={r.id} value={r.id}>
+                            {r.route_number} · {r.route_name} ({r.vehicle_no})
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   )}
 

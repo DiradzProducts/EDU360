@@ -1,6 +1,9 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { StudyMaterialsVault } from '@/components/study-materials-vault';
+import { TimetableBuilder } from '@/components/timetable-builder';
+import { EscalateToAdminButton, AssignedDirectivesPanel } from '@/components/escalate-to-admin-button';
 import { 
   BookOpen, 
   Users, 
@@ -40,7 +43,7 @@ import { useAuth } from '@/lib/auth-context';
 import { AdminTask, SubstitutionSlot, AvailableFacultyItem, StaffMemberItem, CurriculumPacingItem, PTMGovernanceStatus, QuestionPaperItem, ExamScheduleItem, PTMFacultyAttendanceSummary, ExamSyncRequestItem } from '@/lib/types';
 import { exportToCsv, printDossierReport } from '@/lib/export-utils';
 
-type AcademicTab = 'dashboard' | 'substitutions' | 'curriculum' | 'paper_blueprints' | 'calendar_clearance' | 'faculty' | 'tasks';
+type AcademicTab = 'dashboard' | 'substitutions' | 'timetable' | 'curriculum' | 'materials' | 'paper_blueprints' | 'calendar_clearance' | 'faculty' | 'tasks';
 
 export default function AcademicCoordinatorPage() {
   const { user } = useAuth();
@@ -48,6 +51,7 @@ export default function AcademicCoordinatorPage() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [boardSchemas, setBoardSchemas] = useState<import('@/lib/types').CurriculumSchemaItem[]>([]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // Data State
@@ -159,7 +163,7 @@ export default function AcademicCoordinatorPage() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [tRes, subRes, facRes, staffRes, curRes, ptmGovRes, qpRes, schedRes, ptmAttRes, syncReqRes] = await Promise.all([
+      const [tRes, subRes, facRes, staffRes, curRes, ptmGovRes, qpRes, schedRes, ptmAttRes, syncReqRes, schemasRes] = await Promise.all([
         api.getAdminTasks('academic'),
         api.getSubstitutions(),
         api.getAvailableFaculty(),
@@ -169,7 +173,8 @@ export default function AcademicCoordinatorPage() {
         api.getQuestionPapers(),
         api.getExamSchedules(),
         api.getPTMFacultyAttendance(),
-        api.getExamSyncRequests()
+        api.getExamSyncRequests(),
+        api.getCurricula()
       ]);
       setTasks(tRes);
       setSubstitutions(subRes);
@@ -181,6 +186,7 @@ export default function AcademicCoordinatorPage() {
       setExamSchedules(schedRes);
       setFacultyPtmAttendance(ptmAttRes);
       setExamSyncRequests(syncReqRes);
+      setBoardSchemas(schemasRes);
     } catch (err) {
       console.error('Failed to load academic data', err);
     } finally {
@@ -732,7 +738,9 @@ export default function AcademicCoordinatorPage() {
               {[
                 { id: 'dashboard', label: 'Academic Dashboard', icon: LayoutDashboard },
                 { id: 'substitutions', label: 'Period Substitutions', icon: Users, badge: `${substitutions.filter(s => s.status === 'Unassigned').length ? `${substitutions.filter(s => s.status === 'Unassigned').length} Urgent` : ''}`, badgeType: 'rose' },
+                { id: 'timetable', label: 'Master Timetable', icon: Calendar },
                 { id: 'curriculum', label: 'Curriculum Pacing', icon: TrendingUp, badge: `${curriculum.filter(c => c.status === 'Lagging').length ? `${curriculum.filter(c => c.status === 'Lagging').length} Lagging` : ''}`, badgeType: 'amber' },
+                { id: 'materials', label: 'Study Materials', icon: BookOpen },
                 { id: 'paper_blueprints', label: 'Question Papers & Blueprints', icon: FileText, badge: `${questionPapers.filter(p => p.status === 'under_review').length ? `${questionPapers.filter(p => p.status === 'under_review').length} Review` : ''}`, badgeType: 'amber' },
                 { id: 'calendar_clearance', label: 'Exam Clearance', icon: CalendarRange, badge: `${examSchedules.filter(s => !s.academic_clearance).length ? `${examSchedules.filter(s => !s.academic_clearance).length} Pending` : ''}`, badgeType: 'blue' },
                 { id: 'faculty', label: 'Faculty Roster', icon: ShieldCheck, badge: `${staff.length} Staff`, badgeType: 'emerald' },
@@ -835,7 +843,21 @@ export default function AcademicCoordinatorPage() {
             </div>
           </div>
 
+          <AssignedDirectivesPanel
+            domain="academic"
+            roleLabel="Academic Coordinator"
+            onToast={triggerToast}
+          />
+
           {/* ── TAB 0: ACADEMIC EXECUTIVE DASHBOARD (BENTO) ── */}
+          {activeTab === 'timetable' && (
+            <TimetableBuilder />
+          )}
+
+          {activeTab === 'materials' && (
+            <StudyMaterialsVault role="academic_coordinator" />
+          )}
+
           {activeTab === 'dashboard' && (
             <div className="space-y-6">
               {/* 6 Core Academic Bento Metric Cards */}
@@ -1898,6 +1920,45 @@ export default function AcademicCoordinatorPage() {
           {/* ── TAB 3: CURRICULUM PACING ── */}
           {activeTab === 'curriculum' && (
             <div className="space-y-4">
+              {/* Institutional Board & Grading Schema (Academic Coordinator Ownership) */}
+              {boardSchemas.length > 0 && (
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-bold text-slate-900 dark:text-white">Active Institutional Board &amp; Grading Schema</h3>
+                      <p className="text-[11px] text-slate-500">Select the active curriculum grading scale used by Examcell &amp; Report Cards</p>
+                    </div>
+                    <span className="px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[10px] font-bold">
+                      Active: {boardSchemas.find(b => b.is_active)?.board_code || 'CBSE'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    {boardSchemas.map(c => (
+                      <div key={c.board_code} className={`rounded-xl border p-3 space-y-2 ${c.is_active ? 'border-indigo-500 bg-indigo-50/40 dark:bg-indigo-950/20' : 'border-slate-200 dark:border-slate-800'}`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-slate-900 dark:text-white">{c.board_code}</span>
+                          {c.is_active ? (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">Active</span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await api.activateCurriculum(c.board_code);
+                                const refreshed = await api.getCurricula();
+                                setBoardSchemas(refreshed);
+                                triggerToast(`Activated ${c.board_code} grading schema`);
+                              }}
+                              className="px-2 py-0.5 rounded-lg bg-indigo-600 text-white text-[10px] font-bold cursor-pointer"
+                            >Activate</button>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 line-clamp-1">{c.board_name}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h2 className="text-sm font-bold text-slate-900 dark:text-white">Curriculum &amp; Syllabus Pacing Tracker</h2>
@@ -2735,11 +2796,23 @@ export default function AcademicCoordinatorPage() {
                 />
               </div>
 
-              <div className="flex items-center gap-2 pt-2">
+              <div className="flex flex-wrap items-center gap-2 pt-2">
+                <EscalateToAdminButton
+                  roleLabel="Academic Coordinator"
+                  senderName={user?.name || 'Prof. Rajeshwari Nair'}
+                  defaultTitle={`Substitution Shortage: ${selectedSubSlot.class_name} Period ${selectedSubSlot.period_number}`}
+                  onToast={triggerToast}
+                  compact
+                  quickPresets={[
+                    'Timetable Clash / Substitution Shortage (>3 periods)',
+                    'Teacher Syllabus Pacing >2 weeks delay',
+                    'Question Paper Blueprint deadline missed',
+                  ]}
+                />
                 <button 
                   type="button"
                   onClick={() => { setSelectedSubSlot(null); setChosenFacultyId(null); setSubNotes(''); }}
-                  className="flex-1 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 font-bold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs transition-all cursor-pointer"
+                  className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 font-bold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs transition-all cursor-pointer"
                 >
                   Cancel
                 </button>

@@ -43,6 +43,7 @@ import confetti from 'canvas-confetti';
 import { api } from '@/lib/api';
 import { AdmissionEnquiry, AdmissionFollowup } from '@/lib/types';
 import { ConfirmEnrollmentModal } from '@/components/admissions/confirm-enrollment-modal';
+import { EscalateToAdminButton } from '@/components/escalate-to-admin-button';
 
 interface LeadDossierViewProps {
   enquiryId: number;
@@ -444,6 +445,20 @@ export function LeadDossierView({ enquiryId, backUrl, role }: LeadDossierViewPro
                 <UserX className="h-3.5 w-3.5" />
                 <span>Drop Lead</span>
               </button>
+
+              {role === 'admissions_coordinator' && (
+                <EscalateToAdminButton
+                  roleLabel="Admissions Coordinator"
+                  defaultTitle={`Admission Exception: ${enquiry.student_name} (${enquiry.target_grade})`}
+                  onToast={triggerToast}
+                  compact
+                  quickPresets={[
+                    'Scholarship / Sibling Discount above standard rule',
+                    'Missing TC / Documents — Conditional Admission',
+                    'Full class capacity override (Extra Seat)',
+                  ]}
+                />
+              )}
 
               <button
                 type="button"
@@ -1003,9 +1018,13 @@ export function LeadDossierView({ enquiryId, backUrl, role }: LeadDossierViewPro
                                   : 'bg-blue-100 text-blue-700 dark:bg-blue-950/80 dark:text-blue-300'
                               }`}>
                                 {isPending
-                                  ? fu.minutes_overdue > 0
-                                    ? `Pending (${fu.minutes_overdue}m overdue)`
-                                    : 'Pending (Time Passed)'
+                                  ? fu.minutes_overdue >= 1440
+                                    ? `Pending (${Math.floor(fu.minutes_overdue / 1440)}d overdue)`
+                                    : fu.minutes_overdue >= 60
+                                      ? `Pending (${Math.floor(fu.minutes_overdue / 60)}h overdue)`
+                                      : fu.minutes_overdue > 0
+                                        ? `Pending (${fu.minutes_overdue}m overdue)`
+                                        : 'Pending (Time Passed)'
                                   : fu.status}
                               </span>
                             </div>

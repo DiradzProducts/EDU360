@@ -72,6 +72,8 @@ import {
   List
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { TransportOpsExtensions } from '@/components/transport-ops-extensions';
+import { TeacherEquipmentRequestsQueue } from '@/components/inventory-store-extensions';
 import { downloadOfficialDocumentFile, exportToCsv } from '@/lib/export-utils';
 import { 
   TriageAlert, 
@@ -98,7 +100,8 @@ import {
   PayrollBatchItem,
   StaffPayslipItem,
   PaymentTransactionItem,
-  ExamScheduleItem
+  ExamScheduleItem,
+  GradingModerationPolicyItem
 } from '@/lib/types';
 import { TodayReceiptItem, getLiveTodayReceipts, recordLiveReceipt, resetLiveLedger, formatSystemTime, setupReceiptSync } from '@/lib/fee-ledger';
 import { TriageCard } from '@/components/triage-card';
@@ -112,6 +115,7 @@ import { Footer } from '@/components/footer';
 import { StudentRemark, getRemarksForStudent } from '@/lib/student-remarks';
 import { useTheme } from '@/lib/theme-context';
 import { AdminCockpit } from '@/components/admin-cockpit';
+import { BulkCsvModal } from '@/components/bulk-csv-modal';
 
 type AdminTab = 
   | 'cockpit'
@@ -127,6 +131,9 @@ type AdminTab =
   | 'fees' 
   | 'events'
   | 'exams'
+  | 'transport_oversight'
+  | 'inventory_oversight'
+  | 'campus_oversight'
   | 'exit' 
   | 'rollover';
 
@@ -149,6 +156,43 @@ export default function AdminPage() {
   const [todayReceipts, setTodayReceipts] = useState<TodayReceiptItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  // Contextual Bulk CSV Import (Admissions / SIS only)
+  const [showCsvModal, setShowCsvModal] = useState(false);
+
+  // Executive Oversight State (Read-only summaries for Admin — no direct coordinator portal jump)
+  const [oversightRoutes, setOversightRoutes] = useState<import('@/lib/types').TransportRouteItem[]>([]);
+  const [oversightFleetExpenses, setOversightFleetExpenses] = useState<import('@/lib/types').FleetExpenseItem[]>([]);
+  const [oversightCustody, setOversightCustody] = useState<import('@/lib/types').AssetCustodyLogItem[]>([]);
+  const [oversightPOs, setOversightPOs] = useState<import('@/lib/types').PurchaseOrderItem[]>([]);
+  const [oversightStoreExpenses, setOversightStoreExpenses] = useState<any[]>([]);
+  const [oversightBooks, setOversightBooks] = useState<import('@/lib/types').LibraryBookItem[]>([]);
+  const [oversightLoans, setOversightLoans] = useState<import('@/lib/types').LibraryLoanItem[]>([]);
+  const [oversightVisitors, setOversightVisitors] = useState<import('@/lib/types').VisitorGatePassItem[]>([]);
+  const [oversightCurricula, setOversightCurricula] = useState<import('@/lib/types').CurriculumSchemaItem[]>([]);
+
+  useEffect(() => {
+    if (activeTab === 'transport_oversight') {
+      Promise.all([api.getTransportRoutes(), api.getFleetExpenses()]).then(([r, f]) => {
+        setOversightRoutes(r);
+        setOversightFleetExpenses(f);
+      }).catch(() => {});
+    } else if (activeTab === 'inventory_oversight') {
+      Promise.all([api.getInventory(), api.getCustodyLogs(), api.getPurchaseOrders(), api.getStoreExpenditures()]).then(([inv, cust, pos, exps]) => {
+        setInventoryItems(inv);
+        setOversightCustody(cust);
+        setOversightPOs(pos);
+        setOversightStoreExpenses(exps || []);
+      }).catch(() => {});
+    } else if (activeTab === 'campus_oversight') {
+      Promise.all([api.getLibraryBooks(), api.getLibraryLoans(), api.getVisitors(), api.getCurricula()]).then(([b, l, v, c]) => {
+        setOversightBooks(b);
+        setOversightLoans(l);
+        setOversightVisitors(v);
+        setOversightCurricula(c);
+      }).catch(() => {});
+    }
+  }, [activeTab]);
 
   // Unified receipt sync via setupReceiptSync (handles BroadcastChannel, storage, CustomEvent, focus, polling)
   useEffect(() => {
@@ -381,6 +425,49 @@ export default function AdminPage() {
   const [issueLeaveSubstitute, setIssueLeaveSubstitute] = useState('Mrs. Neha Roy (TGT Science)');
   const [issueLeaveReason, setIssueLeaveReason] = useState('CBSE Regional Academic Seminar & Science Fair Deputation');
   const [issueLeaveTotalDays, setIssueLeaveTotalDays] = useState(1);
+
+  // Admin Grading & Moderation Policy State
+  const [gradingPolicies, setGradingPolicies] = useState<GradingModerationPolicyItem[]>([]);
+  const [policyForm, setPolicyForm] = useState<GradingModerationPolicyItem>({
+    class_group: 'Classes 6-8',
+    pass_percentage: 40,
+    grading_scheme: 'CBSE_A1_E',
+    allow_grace_marks: true,
+    max_grace_per_subject: 3,
+    max_cohort_moderation_pct: 5,
+    require_admin_approval_above_pct: 5,
+  });
+  const [savingPolicy, setSavingPolicy] = useState(false);
+
+  const handleSelectPolicyGroup = (group: string) => {
+    const match = gradingPolicies.find(p => p.class_group === group);
+    if (match) {
+      setPolicyForm({ ...match });
+    } else {
+      setPolicyForm(prev => ({ ...prev, class_group: group }));
+    }
+  };
+
+  const handleSaveGradingPolicy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingPolicy(true);
+    try {
+      const res = await api.saveGradingPolicy(policyForm);
+      if (res.success && res.policy) {
+        setGradingPolicies(prev => {
+          const exists = prev.some(p => p.class_group === res.policy.class_group);
+          return exists
+            ? prev.map(p => (p.class_group === res.policy.class_group ? res.policy : p))
+            : [...prev, res.policy];
+        });
+        triggerToast(res.message || `Saved policy for ${policyForm.class_group}`);
+      }
+    } catch (err: any) {
+      triggerToast(err?.message || 'Failed to save grading policy');
+    } finally {
+      setSavingPolicy(false);
+    }
+  };
 
   // Fee Collections Sub-tab State
   const [feeSubTab, setFeeSubTab] = useState<'today' | 'aging' | 'milestones'>('today');
@@ -655,7 +742,7 @@ export default function AdminPage() {
     { day: 'Sat', date: '24 Oct', count: 1, label: 'Half Day', status: 'low' },
     { day: 'Sun', date: '25 Oct', count: 0, label: 'Holiday', status: 'weekend' },
   ];
-  const [alertFilter, setAlertFilter] = useState<'all' | 'urgent' | 'pacing' | 'resolved'>('all');
+  const [alertFilter, setAlertFilter] = useState<'urgent' | 'pacing' | 'resolved'>('urgent');
   const [taskOriginFilter, setTaskOriginFilter] = useState<'all' | 'auto' | 'staff' | 'critical' | 'relief'>('all');
   const [examClassFilter, setExamClassFilter] = useState('All');
   const [examViewMode, setExamViewMode] = useState<'matrix' | 'cards' | 'grading'>('matrix');
@@ -771,28 +858,18 @@ export default function AdminPage() {
     }, 4000);
   };
 
-  // Guard against on-hold domains (transport, inventory, legacy board exam LOC)
+  // Guard against legacy board exam LOC alerts
   const isExcludedTriage = (a: TriageAlert) => {
-    const cat = (a.category || '').toLowerCase();
     const title = (a.title || '').toLowerCase();
     const desc = (a.description || '').toLowerCase();
     return (
-      cat === 'transport' ||
-      cat === 'inventory' ||
-      title.includes('bus') ||
-      title.includes('telemetry delay') ||
       title.includes('board exam') ||
       title.includes('loc verification') ||
-      desc.includes('bus route') ||
       desc.includes('cbse loc')
     );
   };
 
-  const isExcludedTask = (t: AdminTask) => {
-    const d = (t.domain || '').toLowerCase();
-    const title = (t.title || '').toLowerCase();
-    return d === 'transport' || d === 'inventory' || title.includes('bus') || title.includes('acid & apparatus');
-  };
+  const isExcludedTask = (_t: AdminTask) => false;
 
   // Listen for global command palette navigation events
   useEffect(() => {
@@ -838,7 +915,8 @@ export default function AdminPage() {
           api.getAdminStudentLeaves(),
           api.getPayrollBatches(),
           api.getPaymentTransactions(),
-          api.getExamSchedules()
+          api.getExamSchedules(),
+          api.getGradingPolicies()
         ]);
 
         if (results[0].status === 'fulfilled') setTriageAlerts((results[0].value || []).filter(a => !isExcludedTriage(a)));
@@ -856,12 +934,30 @@ export default function AdminPage() {
         if (results[12].status === 'fulfilled') setFeeAnalytics(results[12].value);
         if (results[13].status === 'fulfilled') setRolloverClasses(results[13].value);
         if (results[14].status === 'fulfilled') setTaskCockpit(results[14].value);
-        if (results[15].status === 'fulfilled' && results[15].value) setRemedialOverview(results[15].value);
+        if (results[15].status === 'fulfilled' && results[15].value) {
+          const ov = results[15].value as any;
+          setRemedialOverview(ov);
+          const initNotified: Record<number, boolean> = {};
+          const initObs: Record<number, string> = {};
+          (ov?.early_warning_pacing_triage || []).forEach((w: any) => {
+            if (w.notified) initNotified[w.student_id] = true;
+            if (w.admin_instruction) initObs[w.student_id] = w.admin_instruction;
+          });
+          setNotifiedRemedialIds(prev => ({ ...initNotified, ...prev }));
+          setRemedialObservations(prev => ({ ...initObs, ...prev }));
+        }
         if (results[16] && results[16].status === 'fulfilled') setStudentsList(results[16].value as Student[]);
         if (results[17] && results[17].status === 'fulfilled') setReExamRequests(results[17].value as ReExamRequestItem[]);
         if (results[18] && results[18].status === 'fulfilled') setStudentLeaves(results[18].value as LeaveRequest[]);
         if (results[19] && results[19].status === 'fulfilled') setAdminPayrollBatches((results[19].value as PayrollBatchItem[]) || []);
         if (results[21] && results[21].status === 'fulfilled') setExamSchedules((results[21].value as ExamScheduleItem[]) || []);
+        if (results[22] && results[22].status === 'fulfilled') {
+          const policies = (results[22].value as GradingModerationPolicyItem[]) || [];
+          setGradingPolicies(policies);
+          if (policies.length > 0) {
+            setPolicyForm(policies.find(p => p.class_group === 'Classes 6-8') || policies[0]);
+          }
+        }
         // Today receipts initialized via fee-ledger getLiveTodayReceipts()
       } catch (err) {
         console.error("Error loading admin dashboard", err);
@@ -872,7 +968,17 @@ export default function AdminPage() {
     loadData();
 
     // Also directly load remedial overview with resilient fallback
-    api.getRemedialAdminOverview().then(res => setRemedialOverview(res)).catch(() => {});
+    api.getRemedialAdminOverview().then((res: any) => {
+      setRemedialOverview(res);
+      const initNotified: Record<number, boolean> = {};
+      const initObs: Record<number, string> = {};
+      (res?.early_warning_pacing_triage || []).forEach((w: any) => {
+        if (w.notified) initNotified[w.student_id] = true;
+        if (w.admin_instruction) initObs[w.student_id] = w.admin_instruction;
+      });
+      setNotifiedRemedialIds(prev => ({ ...initNotified, ...prev }));
+      setRemedialObservations(prev => ({ ...initObs, ...prev }));
+    }).catch(() => {});
   }, []);
 
   // Real-time synchronization for Four-Eye Staff Payroll Batches & Notifications
@@ -1066,9 +1172,10 @@ export default function AdminPage() {
         note: messageText
       });
       setNotifiedRemedialIds(prev => ({ ...prev, [studentId]: true }));
-      triggerToast(res.message || `Dispatched urgent PTM briefing request for ${studentName} to Class Teacher.`);
+      triggerToast(res.message || `Principal warning & PTM summon sent to ${studentName}'s Parent Portal ✓`);
     } catch {
-      triggerToast(`Notification dispatched to Class Teacher Mrs. Ananya Verma with 12h SLA.`);
+      setNotifiedRemedialIds(prev => ({ ...prev, [studentId]: true }));
+      triggerToast(`Principal warning sent to ${studentName}'s Parent Portal ✓`);
     } finally {
       setNotifyingStudentId(null);
     }
@@ -1099,11 +1206,48 @@ export default function AdminPage() {
     }
   };
 
-  const handleTriageAction = async (alert: TriageAlert) => {
-    await api.actOnTriageAlert(alert.id);
+  const handleTriageAction = async (alert: TriageAlert, notes?: string) => {
+    await api.actOnTriageAlert(alert.id, notes);
     const updated = await api.getTriageAlerts();
     setTriageAlerts((updated || []).filter(a => !isExcludedTriage(a)));
-    triggerToast(`Action executed: ${alert.action_label}`);
+    triggerToast(`Decision executed: ${alert.action_label} ✓`);
+  };
+
+  const handleOpenDomainForAlert = (alert: TriageAlert) => {
+    const src = (alert.source_role || '').toLowerCase();
+    const titleLow = (alert.title || '').toLowerCase();
+    if (src === 'inventory_coordinator' || titleLow.includes('inventory') || titleLow.includes('po-')) {
+      setActiveTab('inventory_oversight');
+    } else if (src === 'accounts_coordinator' || titleLow.includes('fee') || titleLow.includes('defaulter')) {
+      setActiveTab('fees');
+    } else if (src === 'admissions_coordinator' || titleLow.includes('admission')) {
+      setActiveTab('crm');
+    } else if (src === 'transport_coordinator' || titleLow.includes('driver') || titleLow.includes('rto') || titleLow.includes('route')) {
+      setActiveTab('transport_oversight');
+    } else if (src === 'academic_coordinator' || titleLow.includes('syllabus') || titleLow.includes('substitution')) {
+      setActiveTab('substitutions');
+    } else if (src === 'exam_coordinator' || titleLow.includes('moderation') || titleLow.includes('exam')) {
+      setActiveTab('exams');
+    } else {
+      setActiveTab('tasks');
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'triage') {
+      api.getTriageAlerts().then((fresh) => {
+        if (Array.isArray(fresh)) setTriageAlerts(fresh.filter(a => !isExcludedTriage(a)));
+      }).catch(() => {});
+    }
+  }, [activeTab]);
+
+  const handleAssignTriageTask = async (alert: TriageAlert, role: string, instruction: string) => {
+    const updatedAlert = await api.assignTriageTask(alert.id, {
+      assigned_to_role: role,
+      instruction,
+    });
+    setTriageAlerts(prev => prev.map(a => (a.id === alert.id ? updatedAlert : a)));
+    triggerToast(`Task & instruction assigned to ${role.replace('_', ' ')} ✓`);
   };
 
   const handleToggleTask = async (id: number, currentStatus: string) => {
@@ -1818,7 +1962,7 @@ export default function AdminPage() {
                     ? 'bg-[#2563EB] text-white font-semibold shadow-sm shadow-blue-500/20'
                     : 'text-slate-300 hover:bg-slate-800/60 hover:text-white font-medium'
                 }`}
-                title="Action Alerts"
+                title="Principal Escalations & Exceptions"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <AlertCircle className={`h-4 w-4 shrink-0 transition-colors ${
@@ -1828,7 +1972,7 @@ export default function AdminPage() {
                         ? 'text-rose-400' 
                         : 'text-slate-600 dark:text-slate-400'
                   }`} aria-hidden="true" />
-                  {!sidebarCollapsed && <span className="truncate">Action Alerts</span>}
+                  {!sidebarCollapsed && <span className="truncate">Escalations</span>}
                 </div>
                 {!sidebarCollapsed && urgentTriageCount > 0 && (
                   <span className={`px-2 py-0.5 rounded-full text-xs font-bold tabular-nums shrink-0 transition-colors ${
@@ -2058,11 +2202,85 @@ export default function AdminPage() {
               </button>
             </div>
 
-            {/* GROUP 3: FINANCE & OPERATIONS */}
+            {/* GROUP 3: CAMPUS OPERATIONS (ADMIN OVERSIGHT) */}
             <div className="space-y-1">
               {!sidebarCollapsed && (
                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-3 py-1.5 block">
-                  Finance &amp; Operations
+                  Campus Operations
+                </span>
+              )}
+
+              <button
+                type="button"
+                onClick={() => { setActiveTab('transport_oversight'); setMobileDrawerOpen(false); }}
+                className={`w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-[13px] transition-all cursor-pointer ${
+                  activeTab === 'transport_oversight'
+                    ? 'bg-[#2563EB] text-white font-semibold shadow-sm shadow-blue-500/20'
+                    : 'text-slate-300 hover:bg-slate-800/60 hover:text-white font-medium'
+                }`}
+                title="Transport & Fleet Executive Oversight"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Truck className={`h-4 w-4 shrink-0 transition-colors ${activeTab === 'transport_oversight' ? 'text-white' : 'text-slate-400'}`} aria-hidden="true" />
+                  {!sidebarCollapsed && <span className="truncate">Transport Oversight</span>}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => { setActiveTab('inventory_oversight'); setMobileDrawerOpen(false); }}
+                className={`w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-[13px] transition-all cursor-pointer ${
+                  activeTab === 'inventory_oversight'
+                    ? 'bg-[#2563EB] text-white font-semibold shadow-sm shadow-blue-500/20'
+                    : 'text-slate-300 hover:bg-slate-800/60 hover:text-white font-medium'
+                }`}
+                title="Inventory Custody & Purchase Requirements"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Package className={`h-4 w-4 shrink-0 transition-colors ${activeTab === 'inventory_oversight' ? 'text-white' : 'text-slate-400'}`} aria-hidden="true" />
+                  {!sidebarCollapsed && <span className="truncate">Inventory &amp; Purchases</span>}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => { setActiveTab('campus_oversight'); setMobileDrawerOpen(false); }}
+                className={`w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-[13px] transition-all cursor-pointer ${
+                  activeTab === 'campus_oversight'
+                    ? 'bg-[#2563EB] text-white font-semibold shadow-sm shadow-blue-500/20'
+                    : 'text-slate-300 hover:bg-slate-800/60 hover:text-white font-medium'
+                }`}
+                title="Library, Visitors & Curriculum Oversight"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <BookOpen className={`h-4 w-4 shrink-0 transition-colors ${activeTab === 'campus_oversight' ? 'text-white' : 'text-slate-400'}`} aria-hidden="true" />
+                  {!sidebarCollapsed && <span className="truncate">Library &amp; Visitors</span>}
+                </div>
+              </button>
+
+              {/* School Event Center */}
+              <button
+                type="button"
+                onClick={() => { setActiveTab('events'); setMobileDrawerOpen(false); }}
+                className={`w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-[13px] transition-all cursor-pointer ${
+                  activeTab === 'events'
+                    ? 'bg-[#2563EB] text-white font-semibold shadow-sm shadow-blue-500/20'
+                    : 'text-slate-300 hover:bg-slate-800/60 hover:text-white font-medium'
+                }`}
+                title="School Events & Activities"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Sparkles className={`h-4 w-4 shrink-0 transition-colors ${activeTab === 'events' ? 'text-white' : 'text-slate-400'}`} aria-hidden="true" />
+                  {!sidebarCollapsed && <span className="truncate">School Events</span>}
+                </div>
+              </button>
+            </div>
+
+            {/* GROUP 4: FINANCE & FEE COLLECTIONS */}
+            <div className="space-y-1">
+              {!sidebarCollapsed && (
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-3 py-1.5 block">
+                  Finance &amp; Fees
                 </span>
               )}
 
@@ -2108,30 +2326,13 @@ export default function AdminPage() {
                   {!sidebarCollapsed && <span className="truncate">Staff Salaries</span>}
                 </div>
               </button>
-
-              {/* School Event Center */}
-              <button
-                type="button"
-                onClick={() => { setActiveTab('events'); setMobileDrawerOpen(false); }}
-                className={`w-full flex items-center justify-between rounded-xl px-3 py-2.5 text-[13px] transition-all cursor-pointer ${
-                  activeTab === 'events'
-                    ? 'bg-[#2563EB] text-white font-semibold shadow-sm shadow-blue-500/20'
-                    : 'text-slate-300 hover:bg-slate-800/60 hover:text-white font-medium'
-                }`}
-                title="School Events & Activities"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <Sparkles className={`h-4 w-4 shrink-0 transition-colors ${activeTab === 'events' ? 'text-white' : 'text-slate-400'}`} aria-hidden="true" />
-                  {!sidebarCollapsed && <span className="truncate">School Events</span>}
-                </div>
-              </button>
             </div>
 
-            {/* GROUP 4: REGULATORY & LEGAL */}
+            {/* GROUP 5: REGULATORY & EXIT (TC) — BOTTOM */}
             <div className="space-y-1">
               {!sidebarCollapsed && (
                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-3 py-1.5 block">
-                  Regulatory &amp; Legal
+                  Regulatory &amp; TC
                 </span>
               )}
 
@@ -2257,6 +2458,9 @@ export default function AdminPage() {
                   : activeTab === 'exit' ? <GraduationCap className="h-5 w-5" aria-hidden="true" />
                   : activeTab === 'rollover' ? <TrendingUp className="h-5 w-5" aria-hidden="true" />
                   : activeTab === 'exams' ? <BookOpen className="h-5 w-5" aria-hidden="true" />
+                  : activeTab === 'transport_oversight' ? <Truck className="h-5 w-5" aria-hidden="true" />
+                  : activeTab === 'inventory_oversight' ? <Package className="h-5 w-5" aria-hidden="true" />
+                  : activeTab === 'campus_oversight' ? <BookOpen className="h-5 w-5" aria-hidden="true" />
                   : <Sparkles className="h-5 w-5" aria-hidden="true" />}
               </div>
               <div className="min-w-0">
@@ -2264,7 +2468,7 @@ export default function AdminPage() {
                   {activeTab === 'crm' ? 'New Student Admissions & Inquiries'
                     : activeTab === 'sis' ? (selectedStudentForSIS ? `Student 360° Record: ${selectedStudentForSIS.name}` : 'Student Directory & Information System (SIS)')
                     : activeTab === 'student_leaves' ? 'Student Leave Applications & Administrative Overrides'
-                    : activeTab === 'triage' ? "Today's School Action Alerts"
+                    : activeTab === 'triage' ? 'Principal Escalations & Exception Inbox'
                     : activeTab === 'substitutions' ? 'Teacher Absences & Class Substitution'
                     : activeTab === 'fees' ? 'Fee Collections & Pending Dues'
                     : activeTab === 'staff' ? 'Teacher & Staff Directory'
@@ -2274,6 +2478,9 @@ export default function AdminPage() {
                     : activeTab === 'exit' ? 'Student Transfer Certificates (TC) & Clearances'
                     : activeTab === 'rollover' ? 'Annual Class Promotion & Academic Year Rollover'
                     : activeTab === 'exams' ? 'Examinations & Class Timetables'
+                    : activeTab === 'transport_oversight' ? 'Transport & Fleet Executive Oversight'
+                    : activeTab === 'inventory_oversight' ? 'Inventory Custody & Purchase Requirements'
+                    : activeTab === 'campus_oversight' ? 'Library & Campus Visitor Oversight'
                     : 'School Events & Activities'}
                 </h1>
                 <p className="text-[13px] text-slate-600 dark:text-slate-300 mt-0.5 max-w-3xl">
@@ -2290,6 +2497,9 @@ export default function AdminPage() {
                     : activeTab === 'exit' ? 'Issue verified transfer certificates (TC), check departmental dues, and complete exit files'
                     : activeTab === 'rollover' ? 'Batch promotion of student classes into the new academic year'
                     : activeTab === 'exams' ? 'Term exam timetables, room seating plans, invigilator assignments, and hall passes'
+                    : activeTab === 'transport_oversight' ? 'Principal summary of active bus routes, student ridership, RTO compliance alerts, and fleet expense claims'
+                    : activeTab === 'inventory_oversight' ? 'Audit items currently held by students/staff, low-stock reorder alerts, and new purchase requisitions'
+                    : activeTab === 'campus_oversight' ? 'Executive summary of library book loans and campus visitor gate-passes'
                     : 'Annual Day celebrations, sports day, science exhibitions, and student committees'}
                 </p>
               </div>
@@ -2297,6 +2507,17 @@ export default function AdminPage() {
 
             {/* Quick Action in Header (NO Dashboard Button) */}
             <div className="flex items-center gap-2 shrink-0">
+
+              {(activeTab === 'sis' || activeTab === 'crm') && (
+                <button
+                  type="button"
+                  onClick={() => setShowCsvModal(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shadow-xs cursor-pointer"
+                >
+                  <Upload className="h-3.5 w-3.5 text-blue-600" />
+                  <span>Bulk Import Students (CSV)</span>
+                </button>
+              )}
 
               {activeTab === 'student_leaves' && (
                 <button
@@ -2343,10 +2564,12 @@ export default function AdminPage() {
           )}
 
           {activeTab === 'triage' && (() => {
-            const activeAlerts = triageAlerts.filter(a => !isExcludedTriage(a)).filter((a) => !a.resolved);
+            const activeAlerts = triageAlerts.filter(a => !isExcludedTriage(a)).filter((a) => !a.resolved && a.category !== 'remedial_escalation');
+            const remedialTeacherEscalations = triageAlerts.filter(a => !isExcludedTriage(a)).filter((a) => !a.resolved && a.category === 'remedial_escalation');
             const resolvedAlerts = triageAlerts.filter(a => !isExcludedTriage(a)).filter((a) => a.resolved);
             const pacingAlerts = remedialOverview?.early_warning_pacing_triage || [];
-            const totalOpenAlerts = activeAlerts.length + pacingAlerts.length;
+            const totalRemedialCount = pacingAlerts.length + remedialTeacherEscalations.length;
+            const totalOpenAlerts = activeAlerts.length + totalRemedialCount;
 
             return (
               <div className="space-y-5 animate-in fade-in duration-200">
@@ -2354,9 +2577,8 @@ export default function AdminPage() {
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-2xl bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700">
                   <div className="flex flex-wrap items-center gap-1.5">
                     {[
-                      { id: 'all', label: 'All Active', count: totalOpenAlerts },
-                      { id: 'urgent', label: 'Operational', count: activeAlerts.length },
-                      { id: 'pacing', label: 'Pacing Warnings', count: pacingAlerts.length },
+                      { id: 'urgent', label: 'Operational Escalations', count: activeAlerts.length },
+                      { id: 'pacing', label: 'Remedial Escalations', count: totalRemedialCount },
                       { id: 'resolved', label: 'Resolved', count: resolvedAlerts.length },
                     ].map((tab) => {
                       const active = alertFilter === tab.id;
@@ -2364,7 +2586,7 @@ export default function AdminPage() {
                         <button
                           key={tab.id}
                           type="button"
-                          onClick={() => setAlertFilter(tab.id as 'all' | 'urgent' | 'pacing' | 'resolved')}
+                          onClick={() => setAlertFilter(tab.id as 'urgent' | 'pacing' | 'resolved')}
                           className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
                             active
                               ? 'bg-[#2563EB] text-white font-bold shadow-2xs'
@@ -2393,13 +2615,34 @@ export default function AdminPage() {
                   </span>
                 </div>
 
-                {/* SECTION A: Remedial Pacing Warnings (Clean Left-Bordered Rows) */}
-                {(alertFilter === 'all' || alertFilter === 'pacing') && pacingAlerts.length > 0 && (
+                {/* SECTION A: Remedial Non-Compliance Escalations (Separate Tab) */}
+                {alertFilter === 'pacing' && (
+                  totalRemedialCount === 0 ? (
+                    <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/90 p-10 text-center space-y-1.5">
+                      <CheckCircle2 className="h-8 w-8 text-emerald-600 mx-auto" aria-hidden="true" />
+                      <p className="text-sm font-bold text-slate-900 dark:text-white">No remedial escalations</p>
+                      <p className="text-xs text-slate-600 dark:text-slate-400">All active remedial students are on track or excused by their teacher.</p>
+                    </div>
+                  ) : (
+                  <div className="space-y-4">
+                    {remedialTeacherEscalations.length > 0 && (
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between px-1">
+                          <h3 className="text-xs font-bold uppercase tracking-wider text-rose-700 dark:text-rose-400">
+                            Teacher-Reported Remedial Non-Compliance ({remedialTeacherEscalations.length})
+                          </h3>
+                        </div>
+                        {remedialTeacherEscalations.map((alert) => (
+                          <TriageCard key={alert.id} alert={alert} onAction={handleTriageAction} onAssignTask={handleAssignTriageTask} onOpenDomainTab={handleOpenDomainForAlert} />
+                        ))}
+                      </div>
+                    )}
+                    {pacingAlerts.length > 0 && (
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between px-1">
                       <h3 className="text-xs font-bold uppercase tracking-wider text-[#EA580C] dark:text-[#FB923C] flex items-center gap-1.5">
                         <AlertTriangle className="h-3.5 w-3.5 text-[#F97316]" aria-hidden="true" />
-                        <span>Remedial Pacing Warnings · Inactive 2+ Days</span>
+                        <span>Remedial Non-Compliance Escalations (Excused Students Hidden)</span>
                       </h3>
                       <span className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
                         {pacingAlerts.length} student{pacingAlerts.length === 1 ? '' : 's'}
@@ -2446,7 +2689,7 @@ export default function AdminPage() {
                                     setNotifiedRemedialIds(prev => ({ ...prev, [warn.student_id]: false }));
                                   }
                                 }}
-                                placeholder="Add custom observation / instruction for Class Teacher (optional)..."
+                                placeholder="Add Principal warning / PTM summon note for Parent (optional)..."
                                 disabled={notifyingStudentId === warn.student_id}
                                 className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 px-3 py-1.5 text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#F97316]/40"
                               />
@@ -2470,16 +2713,19 @@ export default function AdminPage() {
                             ) : (
                               <Bell className="h-3.5 w-3.5" aria-hidden="true" />
                             )}
-                            <span>{notifiedRemedialIds[warn.student_id] ? 'Notified' : 'Notify Class Teacher'}</span>
+                            <span>{notifiedRemedialIds[warn.student_id] ? 'Parent Warned ✓' : 'Warn / Summon Parent'}</span>
                           </button>
                         </div>
                       ))}
                     </div>
                   </div>
+                    )}
+                  </div>
+                  )
                 )}
 
-                {/* SECTION B: Active Operational Alerts (Clean Horizontal Inbox List) */}
-                {(alertFilter === 'all' || alertFilter === 'urgent') && (
+                {/* SECTION B: Active Operational Escalations (Separate Tab) */}
+                {alertFilter === 'urgent' && (
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between px-1">
                       <h3 className="text-xs font-bold uppercase tracking-wider text-[#B91C1C] dark:text-[#FCA5A5] flex items-center gap-1.5">
@@ -2500,32 +2746,27 @@ export default function AdminPage() {
                     ) : (
                       <div className="space-y-2.5">
                         {activeAlerts.map((alert) => (
-                          <TriageCard key={alert.id} alert={alert} onAction={handleTriageAction} />
+                          <TriageCard key={alert.id} alert={alert} onAction={handleTriageAction} onAssignTask={handleAssignTriageTask} onOpenDomainTab={handleOpenDomainForAlert} />
                         ))}
                       </div>
                     )}
                   </div>
                 )}
 
-                {/* SECTION C: Collapsible Resolved Today Drawer */}
-                {resolvedAlerts.length > 0 && (alertFilter === 'all' || alertFilter === 'resolved') && (
-                  <details
-                    open={alertFilter === 'resolved'}
-                    className="group rounded-2xl border border-slate-200 dark:border-slate-700 bg-[#F1F5F9]/60 dark:bg-[#0B0F19] overflow-hidden"
-                  >
-                    <summary className="px-5 py-3.5 flex items-center justify-between cursor-pointer list-none select-none">
-                      <span className="text-xs font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400 flex items-center gap-2">
-                        <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                        <span>Resolved Today ({resolvedAlerts.length})</span>
-                      </span>
-                      <ChevronDown className="h-4 w-4 text-slate-600 dark:text-slate-400 transition-transform group-open:rotate-180" aria-hidden="true" />
-                    </summary>
-                    <div className="px-4 pb-4 space-y-2.5">
-                      {resolvedAlerts.map((alert) => (
-                        <TriageCard key={alert.id} alert={alert} onAction={handleTriageAction} />
-                      ))}
+                {/* SECTION C: Resolved Escalations (Separate Tab) */}
+                {alertFilter === 'resolved' && (
+                  resolvedAlerts.length === 0 ? (
+                    <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/90 p-10 text-center space-y-1.5">
+                      <CheckCircle2 className="h-8 w-8 text-slate-400 mx-auto" aria-hidden="true" />
+                      <p className="text-sm font-bold text-slate-900 dark:text-white">No resolved escalations yet</p>
                     </div>
-                  </details>
+                  ) : (
+                  <div className="space-y-2.5">
+                    {resolvedAlerts.map((alert) => (
+                      <TriageCard key={alert.id} alert={alert} onAction={handleTriageAction} />
+                    ))}
+                  </div>
+                  )
                 )}
               </div>
             );
@@ -6359,6 +6600,118 @@ export default function AdminPage() {
                 </div>
               </div>
 
+              {/* Admin Class-Tiered Grading & Moderation Policy Config */}
+              <form
+                onSubmit={handleSaveGradingPolicy}
+                className="rounded-2xl border border-indigo-200/80 dark:border-indigo-900/60 bg-indigo-50/40 dark:bg-indigo-950/20 p-4 space-y-3"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                    <div>
+                      <h3 className="text-xs font-black text-slate-900 dark:text-white uppercase tracking-wide">
+                        Grading &amp; Moderation Policy (Admin Guardrails)
+                      </h3>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Configure passing %, grade scale, grace-mark caps, and Exam Coordinator moderation limits per class tier
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {(gradingPolicies.length > 0
+                      ? gradingPolicies.map(p => p.class_group)
+                      : ['Classes 1-5', 'Classes 6-8', 'Class 9', 'Class 10']
+                    ).map(grp => (
+                      <button
+                        key={grp}
+                        type="button"
+                        onClick={() => handleSelectPolicyGroup(grp)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-all ${
+                          policyForm.class_group === grp
+                            ? 'bg-indigo-600 text-white shadow-2xs'
+                            : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {grp}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Pass Threshold (%)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      step={0.5}
+                      value={policyForm.pass_percentage}
+                      onChange={e => setPolicyForm(prev => ({ ...prev, pass_percentage: Number(e.target.value) }))}
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-bold text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Grading Schema</label>
+                    <select
+                      value={policyForm.grading_scheme}
+                      onChange={e => setPolicyForm(prev => ({ ...prev, grading_scheme: e.target.value }))}
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-bold text-slate-900 dark:text-white"
+                    >
+                      <option value="CBSE_A1_E">CBSE Scale (A1–E)</option>
+                      <option value="LETTER_A_F">Letter Grades (A–F)</option>
+                      <option value="PERCENTAGE_ONLY">Percentage Only</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Max Grace Marks</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={20}
+                      disabled={!policyForm.allow_grace_marks}
+                      value={policyForm.max_grace_per_subject}
+                      onChange={e => setPolicyForm(prev => ({ ...prev, max_grace_per_subject: Number(e.target.value) }))}
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-bold text-slate-900 dark:text-white disabled:opacity-50"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">Moderation Cap (%)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={50}
+                      step={0.5}
+                      value={policyForm.max_cohort_moderation_pct}
+                      onChange={e => setPolicyForm(prev => ({
+                        ...prev,
+                        max_cohort_moderation_pct: Number(e.target.value),
+                        require_admin_approval_above_pct: Number(e.target.value),
+                      }))}
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-bold text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div className="flex items-end gap-2">
+                    <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-300 pb-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={policyForm.allow_grace_marks}
+                        onChange={e => setPolicyForm(prev => ({ ...prev, allow_grace_marks: e.target.checked }))}
+                        className="rounded border-slate-300"
+                      />
+                      <span>Grace</span>
+                    </label>
+                    <button
+                      type="submit"
+                      disabled={savingPolicy}
+                      className="ml-auto px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs cursor-pointer"
+                    >
+                      {savingPolicy ? 'Saving...' : 'Save Policy'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+
               {/* Top Operational Metrics (4 KPI Cards) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs">
@@ -7896,8 +8249,322 @@ export default function AdminPage() {
           )}
 
           {/* ===================================================== */}
-          {/* TAB 9: REGULATORY & SECURITY AUDIT LEDGER             */}
+          {/* ADMIN OVERSIGHT TABS (READ-ONLY EXECUTIVE GOVERNANCE) */}
           {/* ===================================================== */}
+          {activeTab === 'transport_oversight' && (
+            <div className="space-y-5 animate-in fade-in duration-200">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                  <div className="text-[11px] font-bold uppercase text-slate-500">Active Routes</div>
+                  <div className="text-2xl font-extrabold text-slate-900 dark:text-white mt-1">{oversightRoutes.filter(r => r.vehicle_status === 'On Route').length} / {oversightRoutes.length}</div>
+                </div>
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                  <div className="text-[11px] font-bold uppercase text-slate-500">Students Using Bus</div>
+                  <div className="text-2xl font-extrabold text-blue-600 mt-1">{oversightRoutes.reduce((acc, r) => acc + (r.assigned_students_count || 0), 0)}</div>
+                </div>
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                  <div className="text-[11px] font-bold uppercase text-slate-500">RTO Due (&lt;30 Days)</div>
+                  <div className="text-2xl font-extrabold text-amber-600 mt-1">{oversightRoutes.filter(r => r.rto_fitness_days < 30).length}</div>
+                </div>
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                  <div className="text-[11px] font-bold uppercase text-slate-500">Pending Fleet Claims</div>
+                  <div className="text-2xl font-extrabold text-rose-600 mt-1">{oversightFleetExpenses.filter(f => f.status !== 'Paid').length}</div>
+                </div>
+              </div>
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/50 text-[11px] uppercase text-slate-500">
+                    <tr><th className="p-3.5">Route</th><th className="p-3.5">Vehicle</th><th className="p-3.5">Driver</th><th className="p-3.5">Ridership</th><th className="p-3.5">RTO Days</th><th className="p-3.5">Status</th></tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {oversightRoutes.map(r => (
+                      <tr key={r.id}>
+                        <td className="p-3.5 font-bold">{r.route_number} · {r.route_name}</td>
+                        <td className="p-3.5 font-mono">{r.vehicle_no}</td>
+                        <td className="p-3.5">{r.driver_name}</td>
+                        <td className="p-3.5 font-semibold">{r.assigned_students_count} / {r.capacity}</td>
+                        <td className="p-3.5">{r.rto_fitness_days}d</td>
+                        <td className="p-3.5"><span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${r.vehicle_status === 'On Route' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>{r.vehicle_status}</span></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Fleet Expense Claims Awaiting Admin Approval */}
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                    Transport Fleet Expense Claims (Approve Before Accounts Settlement)
+                  </h3>
+                  <span className="text-[11px] font-bold text-amber-600">
+                    {oversightFleetExpenses.filter(f => f.status === 'Pending Admin Approval').length} Pending Approval
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                  {oversightFleetExpenses.length === 0 ? (
+                    <p className="text-slate-400 py-3">No fleet expense claims logged.</p>
+                  ) : oversightFleetExpenses.map(item => (
+                    <div key={item.id} className="py-2.5 flex items-center justify-between gap-3">
+                      <div>
+                        <div className="font-bold">{item.vehicle_no} · {item.expense_type}</div>
+                        <div className="text-[11px] text-slate-500">{item.vendor_name} · ₹{Number(item.amount || 0).toLocaleString('en-IN')} · {item.bus_route}</div>
+                      </div>
+                      {item.status === 'Pending Admin Approval' ? (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const updated = await api.adminApproveFleetExpense(item.id, true);
+                              setOversightFleetExpenses(prev => prev.map(f => f.id === item.id ? updated : f));
+                              triggerToast(`Approved fleet claim ₹${item.amount} → Sent to Accounts Coordinator ✓`);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const updated = await api.adminApproveFleetExpense(item.id, false);
+                              setOversightFleetExpenses(prev => prev.map(f => f.id === item.id ? updated : f));
+                              triggerToast(`Rejected fleet claim for ${item.vehicle_no}`);
+                            }}
+                            className="px-2.5 py-1 rounded-lg border border-rose-200 text-rose-600 text-[11px] font-bold cursor-pointer"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      ) : (
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          item.status === 'Paid' ? 'bg-emerald-100 text-emerald-800'
+                          : item.status === 'Rejected' ? 'bg-rose-100 text-rose-800'
+                          : 'bg-amber-100 text-amber-800'
+                        }`}>
+                          {item.status}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <TransportOpsExtensions
+                routes={oversightRoutes}
+                onToast={triggerToast}
+                mode="change_requests"
+                onRefresh={() => {
+                  api.getTransportRoutes().then(setOversightRoutes).catch(() => {});
+                }}
+              />
+            </div>
+          )}
+
+          {activeTab === 'inventory_oversight' && (
+            <div className="space-y-5 animate-in fade-in duration-200">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                  <div className="text-[11px] font-bold uppercase text-slate-500">Checked-Out Equipment</div>
+                  <div className="text-2xl font-extrabold text-blue-600 mt-1">{oversightCustody.filter(c => c.status === 'Active').length} Active Checkouts</div>
+                </div>
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                  <div className="text-[11px] font-bold uppercase text-slate-500">Low-Stock Reorder Alerts</div>
+                  <div className="text-2xl font-extrabold text-rose-600 mt-1">{inventoryItems.filter(i => (i.available_stock ?? 0) <= (i.reorder_level ?? 0)).length} Items Low</div>
+                </div>
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                  <div className="text-[11px] font-bold uppercase text-slate-500">Pending Principal Approvals</div>
+                  <div className="text-2xl font-extrabold text-amber-600 mt-1">
+                    {oversightPOs.filter(p => p.status === 'Pending Admin Approval').length + oversightStoreExpenses.filter(e => e.status === 'Pending Admin Approval').length} Pending
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                    Store Expenditure Requests (Uniforms, Books &amp; Store Claims)
+                  </h3>
+                  <span className="text-[11px] font-bold text-amber-600">
+                    {oversightStoreExpenses.filter(e => e.status === 'Pending Admin Approval').length} Pending Approval
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                  {oversightStoreExpenses.length === 0 ? (
+                    <p className="text-slate-400 py-3">No store expenditure requests submitted.</p>
+                  ) : oversightStoreExpenses.map(exp => (
+                    <div key={exp.id} className="py-2.5 flex items-center justify-between gap-3">
+                      <div>
+                        <div className="font-bold">{exp.title} · {exp.category}</div>
+                        <div className="text-[11px] text-slate-500">{exp.vendor_name} · ₹{Number(exp.amount || 0).toLocaleString('en-IN')}</div>
+                      </div>
+                      {exp.status === 'Pending Admin Approval' ? (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await api.decideStoreExpenditure(exp.id, true);
+                              setOversightStoreExpenses(prev => prev.map(x => x.id === exp.id ? { ...x, status: 'Approved for Settlement' } : x));
+                              triggerToast(`Approved ₹${exp.amount} → Sent to Accounts Coordinator ✓`);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await api.decideStoreExpenditure(exp.id, false);
+                              setOversightStoreExpenses(prev => prev.map(x => x.id === exp.id ? { ...x, status: 'Rejected' } : x));
+                              triggerToast(`Rejected store expenditure ${exp.title}`);
+                            }}
+                            className="px-2.5 py-1 rounded-lg border border-rose-200 text-rose-600 text-[11px] font-bold cursor-pointer"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      ) : (
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          exp.status === 'Settled' ? 'bg-emerald-100 text-emerald-800'
+                          : exp.status === 'Rejected' ? 'bg-rose-100 text-rose-800'
+                          : 'bg-blue-100 text-blue-800'
+                        }`}>
+                          {exp.status}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5">
+                  <h3 className="text-xs font-bold text-slate-900 dark:text-white">Assets Currently Held by Students &amp; Staff</h3>
+                  <div className="space-y-2 text-xs">
+                    {oversightCustody.filter(c => c.status === 'Active').map(c => (
+                      <div key={c.id} className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
+                        <div>
+                          <div className="font-bold">{c.item_name} (Qty: {c.quantity})</div>
+                          <div className="text-[11px] text-slate-500">{c.borrower_name} ({c.borrower_role}) · Due {c.expected_return_time || 'N/A'}</div>
+                        </div>
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">{c.status}</span>
+                      </div>
+                    ))}
+                    {oversightCustody.filter(c => c.status === 'Active').length === 0 && (
+                      <p className="text-slate-400 text-xs">No unreturned student/staff items right now.</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-bold text-slate-900 dark:text-white">Purchase Orders (Principal Approval &amp; Status)</h3>
+                    <span className="text-[11px] font-bold text-amber-600">
+                      {oversightPOs.filter(p => p.status === 'Pending Admin Approval').length} Awaiting Approval
+                    </span>
+                  </div>
+                  <div className="space-y-2 text-xs">
+                    {[...oversightPOs].sort((a, b) => (a.status === 'Pending Admin Approval' ? -1 : 1) - (b.status === 'Pending Admin Approval' ? -1 : 1)).map(po => (
+                      <div key={po.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
+                        <div>
+                          <div className="font-bold">{po.po_number} · {po.department}</div>
+                          <div className="text-[11px] text-slate-500">Vendor: {po.vendor_name} · ₹{po.total_amount?.toLocaleString('en-IN')}</div>
+                          {po.notes && <div className="text-[10px] text-slate-400">{po.notes}</div>}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            po.status === 'GRN Verified' || po.status === 'Settled' || po.status === 'Admin Approved' ? 'bg-emerald-100 text-emerald-800'
+                            : po.status === 'Rejected' ? 'bg-rose-100 text-rose-800'
+                            : 'bg-amber-100 text-amber-800'
+                          }`}>{po.status}</span>
+                          {po.status === 'Pending Admin Approval' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const updated = await api.adminDecidePurchaseOrder(po.id, 'approve', 'Approved for Accounts PO');
+                                  setOversightPOs(prev => prev.map(p => (p.id === po.id ? updated : p)));
+                                  setToastMessage(`Approved ${po.po_number} & forwarded to Accounts`);
+                                }}
+                                className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold cursor-pointer"
+                              >Approve</button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const updated = await api.adminDecidePurchaseOrder(po.id, 'reject', 'Deferred by Principal');
+                                  setOversightPOs(prev => prev.map(p => (p.id === po.id ? updated : p)));
+                                  setToastMessage(`Rejected ${po.po_number}`);
+                                }}
+                                className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
+                              >Reject</button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {inventoryItems.filter(i => (i.available_stock ?? 0) <= (i.reorder_level ?? 0)).length > 0 && (
+                <div className="rounded-2xl border border-rose-200 dark:border-rose-800/60 bg-rose-50/40 dark:bg-rose-950/20 p-4 space-y-2">
+                  <h3 className="text-xs font-bold text-rose-800 dark:text-rose-300">Low-Stock Reorder Alerts</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                    {inventoryItems.filter(i => (i.available_stock ?? 0) <= (i.reorder_level ?? 0)).map(item => (
+                      <div key={`low-${item.id}`} className="flex items-center justify-between rounded-xl bg-white dark:bg-slate-900 border border-rose-200/70 p-2.5">
+                        <div>
+                          <div className="font-bold text-rose-700 dark:text-rose-400">{item.name}</div>
+                          <div className="text-[11px] text-slate-500">{item.available_stock ?? 0} left (Min Buffer: {item.reorder_level ?? 0})</div>
+                        </div>
+                        <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-bold">Reorder Needed</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <TeacherEquipmentRequestsQueue
+                viewerRole="admin"
+                onToast={triggerToast}
+              />
+            </div>
+          )}
+
+          {activeTab === 'campus_oversight' && (
+            <div className="space-y-5 animate-in fade-in duration-200">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                  <div className="text-[11px] font-bold uppercase text-slate-500">Library Books &amp; Active Loans</div>
+                  <div className="text-2xl font-extrabold text-slate-900 dark:text-white mt-1">{oversightBooks.length} Titles · {oversightLoans.filter(l => l.status === 'Issued').length} Out</div>
+                </div>
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                  <div className="text-[11px] font-bold uppercase text-slate-500">Visitors Currently On Campus</div>
+                  <div className="text-2xl font-extrabold text-emerald-600 mt-1">{oversightVisitors.filter(v => v.status === 'Checked In').length} Checked In</div>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2 text-xs">
+                  <h3 className="font-bold text-slate-900 dark:text-white">Unreturned Library Loans</h3>
+                  {oversightLoans.filter(l => l.status === 'Issued').map(l => (
+                    <div key={l.id} className="flex justify-between border-b border-slate-100 dark:border-slate-800 pb-1.5">
+                      <span><b>{l.book_title}</b> — {l.borrower_name}</span>
+                      <span className="text-slate-500">Due {l.due_date}</span>
+                    </div>
+                  ))}
+                  {oversightLoans.filter(l => l.status === 'Issued').length === 0 && <p className="text-slate-400">All library books returned.</p>}
+                </div>
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2 text-xs">
+                  <h3 className="font-bold text-slate-900 dark:text-white">Recent Campus Visitor Gate-Passes</h3>
+                  {oversightVisitors.slice(0, 6).map(v => (
+                    <div key={v.id} className="flex justify-between border-b border-slate-100 dark:border-slate-800 pb-1.5">
+                      <span><b>{v.badge_no}</b> · {v.visitor_name} ({v.pass_type})</span>
+                      <span className={`font-bold ${v.status === 'Checked In' ? 'text-emerald-600' : 'text-slate-500'}`}>{v.status}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* ===================================================== */}
           {/* TAB 10: ANNUAL ACADEMIC ROLLOVER & STUDENT PROMOTION */}
           {/* ===================================================== */}
@@ -8963,7 +9630,7 @@ export default function AdminPage() {
                         <option value="finance">₹ Finance & Accounts</option>
                         <option value="admissions">🎓 Admissions & CRM</option>
                         <option value="executive">⚡ Principal Mandate</option>
-                        <option value="campus_ops">🏫 Campus Operations</option>
+                        <option value="campus_ops">🏫 Campus Operations (On Hold)</option>
                       </select>
                     </div>
                     <div>
@@ -10544,6 +11211,18 @@ export default function AdminPage() {
           </div>
         </div>
       )}
+
+      <BulkCsvModal
+        isOpen={showCsvModal}
+        onClose={() => setShowCsvModal(false)}
+        title="Bulk Import Students (Admissions / SIS)"
+        subtitle="Import student roster in bulk with dry-run duplicate validation"
+        sampleFilename="edu360_students_sample.csv"
+        columnsHelp="name*, class_name*, section, admission_no, roll_no, guardian_name, guardian_phone, guardian_email"
+        sampleCsv={'name,class_name,section,admission_no,guardian_name,guardian_phone\nRiya Sharma,Class 6,A,ADM-2026-901,Meera Sharma,+91 98111 22334\nKabir Verma,Class 7,B,ADM-2026-902,Suresh Verma,+91 98111 22335'}
+        onSubmitRows={(rows, dryRun) => api.bulkOnboardStudents(rows, dryRun)}
+        onSuccess={(cnt) => setToastMessage(`Imported ${cnt} students into SIS.`)}
+      />
 
 </div>
     </RoleGuard>

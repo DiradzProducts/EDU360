@@ -34,38 +34,20 @@ const roleOptions = [
   {
     role: 'student',
     title: 'Student / Scholar',
-    desc: 'Attend live classes, submit homework, view Focus Table',
+    desc: 'Activate your admitted student portal (Staff & Admin accounts are issued by your school)',
     icon: BookOpen,
     color: 'from-blue-600 via-indigo-600 to-sky-500',
     identifierLabel: 'Admission / Roll Number',
     identifierPlaceholder: 'e.g. EDU-2024-082'
   },
   {
-    role: 'teacher',
-    title: 'Teaching Faculty',
-    desc: 'Host classes, inline grading canvas, parent hub',
-    icon: GraduationCap,
-    color: 'from-[#0F766E] via-[#0D9488] to-[#14B8A6]',
-    identifierLabel: 'Teacher Employee ID',
-    identifierPlaceholder: 'e.g. EMP-MTH-44'
-  },
-  {
     role: 'parent',
     title: 'Parent / Guardian',
-    desc: 'Moving sliders, bus GPS tracking, fee milestones',
+    desc: 'Link your family account using your child admission number',
     icon: Users,
     color: 'from-[#C2410C] via-[#F97316] to-[#FB923C]',
     identifierLabel: 'Child Admission Number',
     identifierPlaceholder: 'e.g. EDU-2024-082'
-  },
-  {
-    role: 'admin',
-    title: 'School Administrator',
-    desc: 'Priority triage, CRM, TC exit, staff management',
-    icon: Building2,
-    color: 'from-[#0B0F19] via-[#1E293B] to-[#334155]',
-    identifierLabel: 'School Admin Clearance Key',
-    identifierPlaceholder: 'e.g. ADM-SEC-KEY-99'
   }
 ];
 

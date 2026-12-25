@@ -18,6 +18,7 @@ router = APIRouter(
     dependencies=[Depends(require_role([
         "admin", "principal", "super_admin",
         "academic_coordinator", "exam_coordinator", "accounts_coordinator", "admissions_coordinator",
+        "operation_coordinator", "transport_coordinator", "inventory_coordinator",
         "teacher", "student", "parent"
     ]))]
 )

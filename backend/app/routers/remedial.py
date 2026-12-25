@@ -187,8 +187,9 @@ async def generate_remedial_sprint(req: GenerateSprintRequest, db: AsyncSession 
         except Exception as e:
             print(f"Failed to dispatch sprint enrollment notification: {e}")
 
-    return result
-    
+    return res
+
+
 @router.post("/scan-student-papers")
 async def scan_student_papers(req: ScanStudentPapersRequest, db: AsyncSession = Depends(get_db)):
     """
@@ -219,7 +220,10 @@ async def scan_student_papers(req: ScanStudentPapersRequest, db: AsyncSession = 
             ft.teacher_action = st.get("teacher_action", "")
             await db.commit()
 
-    return result
+    return res
+
+
+
 
 @router.post("/socratic-hint")
 async def get_socratic_hint(req: SocraticHintRequest):
@@ -235,7 +239,10 @@ async def get_socratic_hint(req: SocraticHintRequest):
         student_attempt=req.student_attempt,
         attempt_count=req.attempt_count or 1
     )
-    return result
+    return res
+
+
+
 
 @router.post("/pre-verify-rough-work")
 async def pre_verify_rough_work(req: PreVerifyRoughWorkRequest, db: AsyncSession = Depends(get_db)):
@@ -263,7 +270,10 @@ async def pre_verify_rough_work(req: PreVerifyRoughWorkRequest, db: AsyncSession
         sprint.updated_at = datetime.datetime.utcnow()
         await db.commit()
         
-    return result
+    return res
+
+
+
 
 @router.post("/upload-rough-work")
 async def upload_student_rough_work(req: UploadRoughWorkRequest, db: AsyncSession = Depends(get_db)):
@@ -327,7 +337,10 @@ async def upload_student_rough_work(req: UploadRoughWorkRequest, db: AsyncSessio
         except Exception as e:
             print(f"Failed to dispatch rough work upload notification: {e}")
 
-    return result
+    return res
+
+
+
 
 @router.post("/verify-day")
 async def verify_sprint_day(req: VerifyDayRequest, db: AsyncSession = Depends(get_db)):
@@ -439,7 +452,10 @@ async def verify_sprint_day(req: VerifyDayRequest, db: AsyncSession = Depends(ge
     except Exception as e:
         print(f"Failed to dispatch remedial verification notifications: {e}")
 
-    return result
+    return res
+
+
+
 
 @router.post("/parent-verify")
 async def parent_verify_sprint_day(req: ParentVerifyRequest, db: AsyncSession = Depends(get_db)):
@@ -460,20 +476,57 @@ async def parent_verify_sprint_day(req: ParentVerifyRequest, db: AsyncSession = 
             ft.parent_check_completed = req.verified
             await db.commit()
 
-    return result
+    return res
+
+
+
 
 @router.get("/admin-overview")
-async def get_admin_remedial_overview():
+async def get_admin_remedial_overview(db: AsyncSession = Depends(get_db)):
     """
     School-Wide Remedial Oversight Cockpit & Early Warning Pacing Triage for Super Admin / Principal.
+    Enriches warnings with persistent DB AdminTask state so notified/completed status survives refresh.
     """
-    return RemedialService.get_admin_overview()
+    from app.models.models import AdminTask
+    overview = RemedialService.get_admin_overview()
+    warnings = overview.get("early_warning_pacing_triage") or []
+
+    task_res = await db.execute(
+        select(AdminTask)
+        .where(AdminTask.title.ilike("Remedial Follow-up:%"))
+        .order_by(AdminTask.id.desc())
+    )
+    tasks_by_title = {}
+    for t in task_res.scalars().all():
+        key = (t.title or "").strip().lower()
+        if key not in tasks_by_title:
+            tasks_by_title[key] = t
+
+    filtered_warnings = []
+    for w in warnings:
+        key = f"remedial follow-up: {w['name']}".lower()
+        t = tasks_by_title.get(key)
+        if t and (t.status or "").lower() in ("completed", "done"):
+            # Task completed by Teacher -> no longer active warning
+            continue
+        if t:
+            w["notified"] = True
+            w["assigned_task_id"] = t.id
+            w["admin_instruction"] = t.description
+            w["task_status"] = t.status
+        else:
+            w["notified"] = False
+        filtered_warnings.append(w)
+
+    overview["early_warning_pacing_triage"] = filtered_warnings
+    return overview
 
 @router.post("/admin-notify-teacher")
 async def admin_notify_teacher(req: AdminNotifyTeacherRequest, db: AsyncSession = Depends(get_db)):
     """
-    1-Click Executive Action: Notify Class Teacher & Request PTM Briefing.
+    1-Click Executive Action: Notify Class Teacher, persist an AdminTask & linked TriageAlert in DB.
     """
+    from app.models.models import AdminTask, TriageAlert
     default_msg = "Student has unsubmitted rough work for 2+ consecutive days. PTM briefing requested."
     effective_message = (req.message or req.note or "").strip() or default_msg
     res = RemedialService.admin_notify_teacher(
@@ -481,6 +534,76 @@ async def admin_notify_teacher(req: AdminNotifyTeacherRequest, db: AsyncSession 
         teacher_name=req.teacher_name or "Mrs. Ananya Verma",
         message=effective_message
     )
+
+    student = RemedialService.get_student(req.student_id)
+    st_name = student["name"] if student else f"Student #{req.student_id}"
+    task_title = f"Remedial Follow-up: {st_name}"
+
+    try:
+        from app.routers.notifications import create_system_notification
+        await create_system_notification(
+            db=db,
+            recipient_role="parent",
+            sender_name="Dr. Sunita Kapoor (Principal)",
+            sender_role="admin",
+            title=f"Principal Remedial Warning: {st_name}",
+            message=effective_message,
+            notification_type="PRINCIPAL_REMEDIAL_WARNING",
+            priority="HIGH",
+            action_url="/parent",
+        )
+    except Exception:
+        pass
+
+    try:
+        existing_res = await db.execute(
+            select(AdminTask).where(
+                AdminTask.title == task_title,
+                AdminTask.status.notin_(["Completed", "Done"]),
+            ).order_by(AdminTask.id.desc())
+        )
+        task = existing_res.scalars().first()
+        if task:
+            task.description = effective_message
+            task.updated_at = datetime.datetime.utcnow()
+        else:
+            task = AdminTask(
+                title=task_title,
+                description=effective_message,
+                category="urgent",
+                domain="teacher",
+                due_date="Today, EOD",
+                assigned_to=req.teacher_name or "Mrs. Ananya Verma",
+                assigned_to_role="teacher",
+                created_by_name="Dr. Sunita Kapoor (Principal)",
+                created_by_role="admin",
+                status="Pending",
+                priority="High",
+                sla_hours=12,
+                is_auto_generated=True,
+            )
+            db.add(task)
+            await db.flush()
+
+            alert = TriageAlert(
+                level="orange",
+                category="escalations",
+                title=f"Remedial Directive: {st_name}",
+                description=effective_message,
+                count_affected=1,
+                action_label="Assigned to Class Teacher",
+                action_endpoint=f"remedial_student:{req.student_id}",
+                assigned_task_id=task.id,
+                assigned_to_role="teacher",
+                assigned_instruction=effective_message,
+                resolved=False,
+            )
+            db.add(alert)
+        await db.commit()
+        res["task_id"] = task.id
+    except Exception as db_err:
+        logger.warning(f"Failed to persist remedial AdminTask: {db_err}")
+
     try:
         t_uid = 2
         t_name = (req.teacher_name or "").lower()
@@ -490,9 +613,6 @@ async def admin_notify_teacher(req: AdminNotifyTeacherRequest, db: AsyncSession 
             t_uid = 13
         elif "sunitha" in t_name:
             t_uid = 14
-
-        student = RemedialService.get_student(req.student_id)
-        st_name = student["name"] if student else f"Student #{req.student_id}"
 
         await create_system_notification(
             db=db,
@@ -504,11 +624,89 @@ async def admin_notify_teacher(req: AdminNotifyTeacherRequest, db: AsyncSession 
             message=effective_message or f"Review remedial pacing diagnostic for {st_name} and prepare focus agenda for upcoming PTM.",
             notification_type="REMEDIAL_ALERT",
             priority="URGENT",
-            action_url="/teacher?tab=focus_table",
+            action_url="/teacher?tab=duties",
             metadata_dict={"student_id": req.student_id}
         )
     except Exception as e:
         print(f"Failed to create system notification in admin_notify_teacher: {e}")
+    return res
+
+
+class RemedialTeacherDecisionRequest(BaseModel):
+    reason: Optional[str] = None
+    teacher_name: Optional[str] = "Mrs. Ananya Verma"
+
+
+@router.post("/{student_id}/excuse")
+async def excuse_remedial_student(student_id: int, req: RemedialTeacherDecisionRequest, db: AsyncSession = Depends(get_db)):
+    """Teacher excuses a student from remedial pacing (e.g. illness / parent-informed leave)."""
+    reason = (req.reason or "Medical / Parent-informed leave").strip()
+    res = RemedialService.excuse_student(student_id, reason, req.teacher_name or "Class Teacher")
+    if not res.get("success"):
+        raise HTTPException(status_code=404, detail="Student not found in remedial roster")
+    try:
+        st = RemedialService.get_student(student_id)
+        st_name = st["name"] if st else f"Student #{student_id}"
+        await create_system_notification(
+            db=db,
+            recipient_role="parent",
+            sender_name=req.teacher_name or "Class Teacher",
+            sender_role="teacher",
+            title=f"Remedial Plan Paused / Excused: {st_name}",
+            message=f"Class Teacher excused {st_name}'s remedial schedule ({reason}).",
+            notification_type="REMEDIAL_EXCUSED",
+            priority="NORMAL",
+            action_url="/parent",
+        )
+    except Exception:
+        pass
+    return res
+
+
+@router.post("/{student_id}/escalate")
+async def escalate_remedial_student(student_id: int, req: RemedialTeacherDecisionRequest, db: AsyncSession = Depends(get_db)):
+    """Teacher escalates unexcused remedial non-compliance to Principal / Admin Escalations."""
+    from app.models.models import TriageAlert
+    reason = (req.reason or "Not completing remedial tasks without valid reason").strip()
+    res = RemedialService.escalate_student(student_id, reason, req.teacher_name or "Class Teacher")
+    if not res.get("success"):
+        raise HTTPException(status_code=404, detail="Student not found in remedial roster")
+    st = res.get("student") or {}
+    st_name = st.get("name", f"Student #{student_id}")
+    try:
+        alert = TriageAlert(
+            level="red",
+            category="remedial_escalation",
+            title=f"Teacher Remedial Escalation: {st_name} ({st.get('class_name', '')})",
+            description=f"Reported by {req.teacher_name or 'Class Teacher'}: {reason}",
+            count_affected=1,
+            action_label="Schedule Parent Warning / PTM",
+            action_endpoint="/api/admin/triage",
+            resolved=False,
+        )
+        db.add(alert)
+        await db.commit()
+        await create_system_notification(
+            db=db,
+            recipient_role="admin",
+            sender_name=req.teacher_name or "Class Teacher",
+            sender_role="teacher",
+            title=f"Remedial Escalation: {st_name}",
+            message=f"Teacher reported unexcused remedial non-compliance for {st_name}: {reason}",
+            notification_type="REMEDIAL_ESCALATION",
+            priority="HIGH",
+            action_url="/admin?tab=triage",
+        )
+    except Exception as e:
+        logger.warning(f"Failed to log remedial escalation: {e}")
+    return {"success": True, "student_id": student_id, "remedial_state": "Escalated"}
+
+
+@router.post("/{student_id}/resume")
+async def resume_remedial_student(student_id: int):
+    res = RemedialService.resume_student(student_id)
+    if not res.get("success"):
+        raise HTTPException(status_code=404, detail="Student not found in remedial roster")
     return res
 
 class DispatchWhatsAppRequest(BaseModel):

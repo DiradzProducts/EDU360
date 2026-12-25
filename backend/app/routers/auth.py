@@ -1,9 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.core.database import get_db
-from app.models.models import User, Student
+from app.core.rbac import resolve_caller_identity, require_role
+from app.models.models import User, Student, SecurityAuditLog
 from app.core.security import hash_password, verify_password, create_access_token
+from app.routers.notifications import create_system_notification
 from app.schemas.schemas import (
     UserResponse, 
     SchoolCodeVerifyRequest, 
@@ -144,6 +148,7 @@ PORTAL_REDIRECTS = {
     "inventory_coordinator": "/inventory_coordinator",
     "admissions_coordinator": "/admissions_coordinator",
     "accounts_coordinator": "/accounts_coordinator",
+    "operation_coordinator": "/operation_coordinator",
     "teacher": "/teacher",
     "parent": "/parent",
     "student": "/student"
@@ -203,6 +208,10 @@ async def login_user(req: UserLoginRequest, db: AsyncSession = Depends(get_db)):
         "admissions_coordinator": ("admissions_coordinator", "Ms. Sneha Kulkarni"),
         "accounts_coord": ("accounts_coordinator", "Mr. Arvind Krishnan"),
         "accounts_coordinator": ("accounts_coordinator", "Mr. Arvind Krishnan"),
+        "operation_coord": ("operation_coordinator", "Mr. Karthik Rao"),
+        "operation_coordinator": ("operation_coordinator", "Mr. Karthik Rao"),
+        "operations_coord": ("operation_coordinator", "Mr. Karthik Rao"),
+        "operations_coordinator": ("operation_coordinator", "Mr. Karthik Rao"),
 
         # Faculty / Teachers
         "teacher_mat": ("teacher", "Mrs. Ananya Verma"),
@@ -308,3 +317,112 @@ async def get_user_by_role(role: str, db: AsyncSession = Depends(get_db)):
     user_dto.class_name = class_name
     user_dto.section = section
     return user_dto
+
+
+class ChangePasswordRequest(BaseModel):
+    user_id: Optional[int] = None
+    email: Optional[str] = None
+    current_password: str
+    new_password: str
+
+
+class AdminResetPasswordRequest(BaseModel):
+    user_id: Optional[int] = None
+    email: Optional[str] = None
+    new_password: str = "Password123"
+
+
+@router.post("/change-password")
+async def change_password(
+    req: ChangePasswordRequest,
+    identity: dict = Depends(resolve_caller_identity),
+    db: AsyncSession = Depends(get_db),
+):
+    """Allow an authenticated user to change their own password."""
+    if not identity.get("is_authenticated"):
+        raise HTTPException(status_code=401, detail="Authentication required to change password.")
+
+    clean_new = (req.new_password or "").strip()
+    if len(clean_new) < 6:
+        raise HTTPException(status_code=400, detail="New password must be at least 6 characters.")
+    if clean_new == (req.current_password or "").strip():
+        raise HTTPException(status_code=400, detail="New password must differ from current password.")
+
+    target_user = None
+    uid_str = str(identity.get("user_id") or "0")
+    if uid_str.isdigit() and int(uid_str) > 0:
+        target_user = await db.get(User, int(uid_str))
+    elif req.user_id:
+        target_user = await db.get(User, req.user_id)
+    elif req.email:
+        res = await db.execute(select(User).where(User.email.ilike(req.email.strip())))
+        target_user = res.scalars().first()
+
+    if not target_user:
+        raise HTTPException(status_code=404, detail="User account not found.")
+
+    if not verify_password(req.current_password, target_user.password):
+        raise HTTPException(status_code=401, detail="Current password is incorrect.")
+
+    target_user.password = hash_password(clean_new)
+    db.add(SecurityAuditLog(
+        actor_name=target_user.name,
+        actor_role=target_user.role,
+        action_type="PASSWORD_CHANGED",
+        target_entity=f"User #{target_user.id} ({target_user.email})",
+        status="VERIFIED",
+        details="User updated account password via self-service.",
+    ))
+    await db.commit()
+    return {"success": True, "message": "Password updated successfully."}
+
+
+@router.post("/admin-reset-password")
+async def admin_reset_password(
+    req: AdminResetPasswordRequest,
+    actor_role: str = Depends(require_role(["admin", "principal", "super_admin"])),
+    identity: dict = Depends(resolve_caller_identity),
+    db: AsyncSession = Depends(get_db),
+):
+    """Allow Admin/Principal to reset a user's password and dispatch a security notice."""
+    clean_new = (req.new_password or "").strip()
+    if len(clean_new) < 6:
+        raise HTTPException(status_code=400, detail="Temporary password must be at least 6 characters.")
+
+    target_user = None
+    if req.user_id:
+        target_user = await db.get(User, req.user_id)
+    elif req.email:
+        res = await db.execute(select(User).where(User.email.ilike(req.email.strip())))
+        target_user = res.scalars().first()
+
+    if not target_user:
+        raise HTTPException(status_code=404, detail="Target user account not found.")
+
+    target_user.password = hash_password(clean_new)
+    db.add(SecurityAuditLog(
+        actor_name=identity.get("name", "Admin"),
+        actor_role=identity.get("role", "admin"),
+        action_type="ADMIN_PASSWORD_RESET",
+        target_entity=f"User #{target_user.id} ({target_user.email})",
+        status="VERIFIED",
+        details="Administrator reset account password.",
+    ))
+    await db.commit()
+
+    try:
+        await create_system_notification(
+            db=db,
+            recipient_user_id=target_user.id,
+            recipient_role=target_user.role,
+            sender_name="IT & Security Desk",
+            sender_role="admin",
+            title="Account Password Reset",
+            message="Your EDU360 password was reset by School Administration. Please change it after signing in.",
+            notification_type="SECURITY_ALERT",
+            priority="HIGH",
+        )
+    except Exception:
+        pass
+
+    return {"success": True, "message": f"Password reset for {target_user.name} ({target_user.email})."}

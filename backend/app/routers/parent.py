@@ -109,6 +109,14 @@ async def get_parent_children(
             )
             rel_students = rel_res.scalars().all()
             if rel_students:
+                route_ids = {st.bus_route_id for st in rel_students if st.bus_route_id}
+                route_map = {}
+                if route_ids:
+                    r_res = await db.execute(select(BusRoute).where(BusRoute.id.in_(route_ids)))
+                    route_map = {
+                        r.id: f"{r.route_number} ({r.route_name or 'Campus Shuttle'})"
+                        for r in r_res.scalars().all()
+                    }
                 return [{
                     "id": st.id,
                     "name": st.name,
@@ -119,7 +127,7 @@ async def get_parent_children(
                     "attendance": f"{st.attendance_pct}%" if st.attendance_pct is not None else "100.0%",
                     "gradeTier": st.grade_tier or f"{st.class_name}",
                     "academicAvg": f"{st.academic_average_pct}%" if st.academic_average_pct is not None else "Enrolled",
-                    "busRoute": "Route #4 (Campus Shuttle)",
+                    "busRoute": route_map.get(st.bus_route_id, "Route #4 (Campus Shuttle)"),
                     "mentor": "Mrs. Ananya Verma"
                 } for st in rel_students]
 
@@ -500,7 +508,27 @@ async def get_student_fees(student_id: int, db: AsyncSession = Depends(get_db)):
             fees = result.scalars().all()
         else:
             return [FeeMilestone(id=i+1, student_id=student_id, **d) for i, d in enumerate(default_rows)]
-    return fees
+
+    # Check if any paid online FeeMilestone is still awaiting bank reconciliation in PaymentTransaction
+    st_obj = await db.get(Student, student_id)
+    txs = []
+    if st_obj:
+        tx_res = await db.execute(select(PaymentTransaction).where(PaymentTransaction.student_name == st_obj.name))
+        txs = tx_res.scalars().all()
+    unreconciled_titles = {
+        (t.milestone_title or "").strip().lower()
+        for t in txs
+        if not t.reconciled
+    }
+    out = []
+    for f in fees:
+        dto = FeeMilestoneResponse.model_validate(f)
+        if f.status == "Paid" and (f.title or "").strip().lower() in unreconciled_titles:
+            dto.reconciled = False
+        else:
+            dto.reconciled = True
+        out.append(dto)
+    return out
 
 @router.post("/fees/reset")
 async def reset_fee_demo_data(db: AsyncSession = Depends(get_db)):
